@@ -101,6 +101,48 @@ Stop after step 1 if you only want a plan.
 Accounts and keys live only in each CLI's own login state and your local `.env`, which is
 git-ignored. Leave out `.env` and `sessions/` when you share the folder.
 
+## GUI and working with friends
+
+```powershell
+& $aid gui
+```
+
+Opens a page in your browser that only this computer can reach. It shows the progress of discussions and executions (including ones started from the command line), starts discussions, and hosts or joins a room. `approve` still has to be typed in a terminal. The interface is in Chinese.
+
+### Using it with friends
+
+**Only connect with people you trust or project partners.** They and the host can see the requirement and code you send, and they can use the models you share.
+
+1. One person hosts a room (**自己开房间**) and sends the invite code to the others.
+2. The others paste the code and join (**加入**).
+3. Anyone willing to lend a model ticks it under **共享我的模型**.
+4. Whoever starts a discussion picks `name/model` under **谁来参加**, or passes `--role skeptic=Alex/codex` on the command line.
+
+The room shows who is online, how many models each person shares, which are busy, and everyone's task progress.
+
+**Connecting**: only the host has to be reachable, on TCP port 8765 by default. This is the same for two people or ten; guests never connect to each other.
+
+| Situation | What to do |
+| --- | --- |
+| Same LAN | Use the invite code as is; allow it if Windows Firewall asks the first time |
+| Different networks | The host forwards that TCP port on their router and enters their public IP before hosting, or everyone uses a virtual LAN such as Tailscale |
+
+The room ends when the host closes the GUI. A new room needs a new invite code.
+
+**What you lend**
+
+- Friends can only have your model answer questions. It cannot read or write files, run commands or go online. Every time you turn sharing on, this is tested with a file containing a code word, and sharing is refused if the model can read it. These abilities cannot be turned off in `agy`, so its models cannot be shared.
+- Each request needs your approval by default. You can choose to always allow one person, for the current room only. By default at most 20 runs per room are done for others, on your quota.
+- **Unattended**: once in a room, tick **自动同意房间里所有人的请求** to stop being asked. The run limit still applies and lending stops when it is reached, so raise it first if you need more. The option turns itself off when you leave the room. Keep the GUI open and the computer awake.
+- Codex and Claude include your global instruction file (such as `~/.codex/AGENTS.md`), and others in the room can have the model repeat it; this cannot be turned off. You are warned before sharing if you have one.
+- If the requester cancels or drops out, the running model is stopped.
+
+**What you send**
+
+- Using someone's model sends the requirement and related code to their computer and their model provider, and the host can see it too. Common secret formats are blocked before sending, but that does not replace checking yourself.
+- Connections use TLS, and the certificate fingerprint is part of the invite code. The code is the key to the room, so only give it to people you trust or project partners.
+- `splitter` and `coder` work directly in the repository and must be local models.
+
 ## Commands
 
 | Command | Description |
@@ -110,6 +152,7 @@ git-ignored. Leave out `.env` and `sessions/` when you share the folder.
 | `split` | split the plan into a task list, `tasks.md` |
 | `approve` | a human approves the task list in a terminal |
 | `execute` | code, check and review each task; run again to resume |
+| `gui` | open the GUI, which is also where rooms are |
 | `doctor` | check whether the endpoints actually used are available |
 | `models` | show the role -> model -> transport assignment |
 
@@ -122,6 +165,7 @@ git-ignored. Leave out `.env` and `sessions/` when you share the folder.
 | `--rounds` | 3 | max discussion rounds (1-6) |
 | `--out` | `sessions/` | output directory |
 | `--no-scout` | off | skip LLM file selection, use keyword retrieval only |
+| `--role` | | use another model for this run, e.g. `skeptic=Alex/codex`, repeatable; also accepted by `execute` |
 
 ## Workflow
 
@@ -327,11 +371,18 @@ app/
   orchestrator.py  discussion orchestration
   execute.py       split, approve, implement, review
   gitops.py        isolated worktree and change-scope checks
+  progress.py      progress records for discussions and executions
+  room.py          rooms: invite codes, encrypted connections, request relay
+  node.py          host, join, share models, run requests for others
+  remote.py        call other members' models from discussions and reviews
+  gui.py           backend of the local GUI
+  web/index.html   the GUI page
   setup_env.py     model probing, writes .env
   render.py        Markdown + HTML plan rendering
 evals/
   smoke_test.py    discussion smoke test, no model calls
   execute_test.py  execution tests: real temporary git repos, fake models
+  room_test.py     room tests: real local encrypted connections, fake models
 skills/
   install.ps1      install/uninstall (Windows)
   install.sh       install/uninstall (macOS / Linux)
@@ -350,6 +401,7 @@ AGENTS.md          project-level agent conventions (PowerShell 5.1, UTF-8 BOM, .
 ```powershell
 .\.venv\Scripts\python.exe evals\smoke_test.py
 .\.venv\Scripts\python.exe evals\execute_test.py
+.\.venv\Scripts\python.exe evals\room_test.py
 ```
 
 Model calls are mocked; it verifies orchestration, citation validation, deduplication,
@@ -368,6 +420,9 @@ takes about **40-60 minutes**.
 - `claude` and `agy` are wired up from their documentation; on 2026-12-28 account status on the
   development machine prevented verifying them end to end. `install.sh` has not been tested on
   macOS / Linux yet either
+- Rooms have only been tested with two separate processes on one computer, not across two machines or
+  the internet; sharing `claude` is untested because of the account issue above
+- Room members can only take part in discussions and reviews; they cannot change code yet
 - In one trial on a small feature, discuss + execute took 18 model calls versus 1 for a single
   agent. For small changes, a single agent is the better deal
 - Context is truncated by a character budget, so very large repos may drop relevant files

@@ -23,6 +23,12 @@ def _env(key: str, default: str = "") -> str:
     return os.environ.get(key, default) or default
 
 
+def runtime_dir() -> Path:
+    """本机运行时状态（最近任务、房间身份等），不进版本库。"""
+    default = Path(__file__).resolve().parent.parent / ".runtime"
+    return Path(_env("AIDISCUSS_RUNTIME", str(default)))
+
+
 @dataclass(frozen=True)
 class ModelSpec:
     """一个可调用的模型端点（本地 CLI 或云端 API）。"""
@@ -56,6 +62,10 @@ class ModelSpec:
     cli_extra: tuple[str, ...] = field(default_factory=tuple)
     cli_stdin_arg: str = ""          # stdin 模式下放在末尾的占位参数，例如 codex 的 -
     cli_env: tuple[tuple[str, str], ...] = ()        # 只读调用附加的环境变量
+    # 隔离调用：没有任何工具，读不到本机文件。替联机的朋友执行时只用这个。
+    cli_isolated_command: tuple[str, ...] = ()
+    # 联机成员共享的模型：(成员编号, 对方那边的别名)
+    remote: tuple[str, str] = ()
     # 可写调用（execute 的实现者）。cli_write_command 为空表示不支持写代码。
     cli_write_command: tuple[str, ...] = ()
     cli_write_env: tuple[tuple[str, str], ...] = ()
@@ -69,6 +79,15 @@ class ModelSpec:
         return self.transport == "cli"
 
     @property
+    def is_remote(self) -> bool:
+        return self.transport == "remote"
+
+    @property
+    def can_isolate(self) -> bool:
+        """能否在完全读不到本机文件的情况下回答。API 本来就没有工具。"""
+        return bool(self.cli_isolated_command) if self.is_cli else not self.is_remote
+
+    @property
     def can_write(self) -> bool:
         """能否在指定目录里改文件（execute 的 coder 需要）。"""
         return self.is_cli and bool(self.cli_write_command)
@@ -80,6 +99,8 @@ class ModelSpec:
         return shutil.which(self.cli_command[0]) is not None
 
     def describe(self) -> str:
+        if self.is_remote:
+            return "联机成员共享"
         if self.is_cli:
             # 经 node 启动的显示脚本路径，否则看不出是哪个工具
             named = [p for p in self.cli_command[:2] if Path(p).stem.lower() != "node"]
@@ -137,6 +158,10 @@ def _claude_cli() -> ModelSpec:
             "--disallowedTools", "Edit,Write,NotebookEdit,Bash,PowerShell",
             "--output-format", "json",
         ),
+        cli_isolated_command=(
+            exe, "-p", "--tools", "", "--restricted", "--strict-mcp-config",
+            "--no-session-persistence", "--output-format", "json",
+        ),
         cli_write_command=(
             exe, "-p", "--permission-mode", "acceptEdits", "--output-format", "json",
         ),
@@ -155,6 +180,22 @@ def _codex_cli() -> ModelSpec:
         family="openai",
         transport="cli",
         cli_command=common + ("-s", "read-only"),
+        # 只读沙箱仍能读整台电脑，所以要把会读文件、上网、操作电脑的功能都关掉；
+        # 用户配置里可能有 MCP，一并不加载
+        cli_isolated_command=common
+        + ("-s", "read-only", "--ignore-user-config", "--ignore-rules")
+        + tuple(
+            part
+            for feature in (
+                "shell_tool", "unified_exec", "apps", "browser_use", "browser_use_external",
+                "in_app_browser", "in_app_local_automation", "computer_use", "plugins",
+                "remote_plugin", "view_image", "image_generation", "multi_agent", "hooks",
+                "goals", "external_agent_memory_import",
+            )
+            for part in ("--disable", feature)
+        )
+        + ("-c", 'web_search="disabled"', "-c", "project_doc_max_bytes=0",
+           "-c", "include_environment_context=false"),
         cli_write_command=common + ("-s", "workspace-write"),
         cli_prompt_mode="stdin",
         cli_stdin_arg="-",
@@ -187,6 +228,8 @@ def _deepseek_cli() -> ModelSpec:
         family="deepseek",
         transport="cli",
         cli_command=command,
+        # {no_tools} 会换成关掉全部工具的补丁文件，见 llm.dsh_no_tools_patch
+        cli_isolated_command=command + ("--patch", "{no_tools}"),
         cli_write_command=command,
         # dsh 默认可写启动目录，两种调用都显式指定，不受用户环境变量影响
         cli_env=(("DSH_PERMISSION_MODE", "read-only"),),

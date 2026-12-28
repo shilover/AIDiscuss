@@ -4,6 +4,7 @@ __pycache__/
 .env
 .env.bak
 sessions/
+.runtime/
 evals/out/
 evals/out_resume/
 evals/out_legacy/

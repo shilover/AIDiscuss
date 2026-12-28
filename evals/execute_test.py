@@ -107,6 +107,7 @@ class Case:
         (self.session / "state.json").write_text(json.dumps(state), encoding="utf-8")
         (self.session / "judgment.json").write_text(judgment.model_dump_json(), encoding="utf-8")
         self.plan = {"tasks": tasks}
+        self.remote_review = False
         self.coder_calls: list[str] = []
         self.review_calls: list[str] = []
         self.coder = lambda n, user, cwd: (cwd / "src/calc.py").write_text(GOOD_ADD, "utf-8")
@@ -133,7 +134,8 @@ class Case:
             return self.review(len(self.review_calls), user)
 
         def spec(alias: str, family: str, run) -> SimpleNamespace:  # noqa: ANN001
-            return SimpleNamespace(alias=alias, family=family, can_write=True, run=run)
+            return SimpleNamespace(alias=alias, family=family, can_write=True, run=run,
+                                   is_remote=self.remote_review and alias == "r")
 
         models = {
             "s": spec("s", "x", lambda user, cwd: self.plan),
@@ -325,6 +327,14 @@ def test_review_blocks_and_evidence(base: Path) -> None:
     assert "真问题" in case.coder_calls[1] and "编造的问题" not in case.coder_calls[1]
 
 
+def test_remote_reviewer_gets_files(base: Path) -> None:
+    case = Case(base, "remote", [TASK1]).ready()
+    case.remote_review = True
+    assert case.execute() == "done"
+    assert "## src/calc.py\n1: def add(a, b):\n2:     return a + b" in case.review_calls[0]
+    assert "other.txt" not in case.review_calls[0]
+
+
 def test_uncovered_counterexample_blocks(base: Path) -> None:
     case = Case(base, "ce", [TASK1])
     case.review = lambda n, user: {"verdict": "pass"}
@@ -403,7 +413,8 @@ def test_plan_validation(base: Path) -> None:
     assert "没有纳入 git" in problems(files=["untracked.py"])
     assert "越出仓库" in problems(files=["../x.py"])
     assert "越出仓库" in problems(files=["C:/x.py"])
-    assert ".git" in problems(files=[".git/config"])
+    for path in (".git/config", ".GIT/hooks/pre-commit", ".git./config", "sub/.Git /x"):
+        assert "不能修改 .git" in problems(new_files=[path]), path
     assert "已经存在" in problems(new_files=["src/calc.py"])
     assert "忽略" in problems(new_files=["a.log"])
     assert "排在它后面" in problems(depends_on=["T9"])
@@ -585,6 +596,7 @@ def main() -> None:
     if only:
         tests = [(n, f) for n, f in tests if any(word in n for word in only)]
     top = Path(tempfile.mkdtemp(prefix="aidiscuss_test_"))
+    os.environ["AIDISCUSS_RUNTIME"] = str(top / "runtime")
 
     def run(item):  # noqa: ANN001, ANN202
         name, func = item

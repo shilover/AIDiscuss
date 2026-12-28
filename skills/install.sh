@@ -32,7 +32,7 @@ if [ ! -x "$PY" ]; then
   echo "创建 .venv ..."
   "$base" -m venv "$ROOT/.venv"
 fi
-if ! "$PY" -c 'import httpx, pydantic, rich, typer' 2>/dev/null; then
+if ! "$PY" -c 'import cryptography, httpx, pydantic, rich, typer' 2>/dev/null; then
   echo "安装依赖 ..."
   "$PY" -m pip install -q -r "$ROOT/requirements.txt"
 fi

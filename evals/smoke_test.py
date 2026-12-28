@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import shutil
 import sys
@@ -14,6 +15,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+
+os.environ["AIDISCUSS_RUNTIME"] = str(ROOT / "evals" / "out" / "runtime")
 
 from app import orchestrator as orch  # noqa: E402
 from app.config import build_models  # noqa: E402

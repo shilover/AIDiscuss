@@ -91,6 +91,48 @@ $aid = "$HOME\.agents\skills\aidiscuss\scripts\aidiscuss.cmd"   # macOS / Linux 
 
 账号和密钥只存在各 CLI 自己的登录状态和本机 `.env` 里，`.env` 不会进 git。把仓库发给别人时不要带上 `.env` 和 `sessions/`。
 
+## 图形界面和联机
+
+```powershell
+& $aid gui
+```
+
+会在浏览器里打开一个只有本机能访问的页面，可以看讨论和执行的进度、发起讨论、开房间或加入房间。命令行里跑的任务也会显示在里面。确认任务清单（`approve`）仍然只能在终端里做。
+
+### 和朋友一起用
+
+**只和信任的人或项目伙伴联机。** 你发出的需求和代码，对方和房主都能看到；你共享的模型，对方能用。
+
+1. 一个人点**自己开房间**，把邀请码发给其他人。
+2. 其他人粘贴邀请码，点**加入**。
+3. 愿意出借模型的人，在**共享我的模型**里勾选。
+4. 发起讨论的人在**谁来参加**里选 `名字/模型`，例如让 `李四/codex` 挑错。命令行里写 `--role skeptic=李四/codex`。
+
+房间里能看到谁在线、每人共享了几个模型、哪些正忙，以及各自的任务进度。
+
+**怎么连**：只有房主需要能被连到，默认 TCP 端口 8765，几个人都一样，其他人之间不用互连。
+
+| 情况 | 做法 |
+| --- | --- |
+| 同一个局域网 | 直接用邀请码；第一次开房时，Windows 防火墙可能会问，要允许 |
+| 不在同一个局域网 | 房主在路由器上转发这个 TCP 端口，并在开房前填公网 IP；或者双方都用 Tailscale 一类的虚拟局域网 |
+
+房主关掉界面，房间就没了，重开后要发新的邀请码。
+
+**共享出去的是什么**
+
+- 朋友只能让你的模型回答问题。它没有读写文件、运行命令和上网的能力，每次打开共享时会用一个带暗号的文件实测，能读到就拒绝共享。`agy` 关不掉这些能力，所以不能共享。
+- 默认每个请求都要你点同意，也可以对某个人选**以后都同意**，只在这次房间里有效。每次房间默认最多帮别人跑 20 次，用的是你的额度。
+- **无人值守**：进房间后勾选**自动同意房间里所有人的请求**，就不再逐个问。次数上限照样有效，跑满就停止出借，需要多跑先把上限调高。离开房间会自动关掉，下次要重新勾选。期间界面要开着，电脑不能睡眠。
+- Codex 和 Claude 会带上你的全局说明文件（如 `~/.codex/AGENTS.md`），对方能让模型复述它，这一项关不掉。有这个文件时，共享前会提醒你。
+- 请求方取消或掉线，正在跑的模型会停掉。
+
+**发出去的是什么**
+
+- 用了别人的模型，需求和相关代码就会发到对方电脑和对方的模型服务商，房主也能看到。发送前会拦下常见格式的密钥，但不能代替你自己检查。
+- 连接用 TLS 加密，证书指纹写在邀请码里。邀请码等于房间钥匙，只发给信任的人或项目伙伴。
+- `splitter` 和 `coder` 要直接读写仓库，只能用本机模型。
+
 ## 命令
 
 | 命令 | 说明 |
@@ -100,6 +142,7 @@ $aid = "$HOME\.agents\skills\aidiscuss\scripts\aidiscuss.cmd"   # macOS / Linux 
 | `split` | 把方案拆成任务清单 `tasks.md` |
 | `approve` | 由人在终端里确认任务清单 |
 | `execute` | 按清单写代码、检查、验收；中断后再运行会接着做 |
+| `gui` | 打开图形界面，联机也在这里 |
 | `doctor` | 检查实际用到的端点是否可用 |
 | `models` | 查看角色 → 模型 → 传输的分配 |
 
@@ -117,6 +160,7 @@ $aid = "$HOME\.agents\skills\aidiscuss\scripts\aidiscuss.cmd"   # macOS / Linux 
 | `--history-budget` | `AIDISCUSS_HISTORY_BUDGET` / 40000 | 交叉质询历史字符预算，0=不限制 |
 | `--with-minutes` | 关 | 把完整讨论纪要也写进方案（默认不写，纪要留在 `transcript.jsonl`） |
 | `--plan-scope` | `latest` | 方案第 2~4 节的发言范围：`latest`=每个角色只取最终立场，`all`=所有轮次 |
+| `--role` |  | 这一次换用别的模型，如 `skeptic=李四/codex`，可重复；`execute` 也支持 |
 
 ## 工作流程
 
@@ -333,11 +377,18 @@ app/
   orchestrator.py  讨论编排
   execute.py       拆任务、确认、实现、验收
   gitops.py        隔离目录与改动范围检查
+  progress.py      讨论和执行的进度记录
+  room.py          联机房间：邀请码、加密连接、请求转发
+  node.py          开房、加入、共享模型、替别人跑请求
+  remote.py        讨论和验收调用联机成员的模型
+  gui.py           本机图形界面的后端
+  web/index.html   图形界面
   setup_env.py     检测可用模型、写 .env
   render.py        Markdown + HTML 方案渲染
 evals/
   smoke_test.py    讨论阶段的冒烟测试，不调用模型
   execute_test.py  执行阶段测试：真实临时 git 仓库 + 假模型
+  room_test.py     联机测试：真实的本机加密连接 + 假模型
 skills/
   install.ps1      安装/卸载（Windows）
   install.sh       安装/卸载（macOS / Linux）
@@ -355,6 +406,7 @@ AGENTS.md          项目级 agent 约定（PowerShell 5.1、UTF-8 BOM 等）
 ```powershell
 .\.venv\Scripts\python.exe evals\smoke_test.py
 .\.venv\Scripts\python.exe evals\execute_test.py
+.\.venv\Scripts\python.exe evals\room_test.py
 ```
 
 mock 掉模型调用，验证编排、引用校验、去重、渲染、落盘全链路，不消耗额度。
@@ -369,6 +421,8 @@ mock 掉模型调用，验证编排、引用校验、去重、渲染、落盘全
 - `discuss` 只出方案；`execute` 逐个任务串行，不并行，也不支持不是 git 的仓库
 - 模型验收不能代替你自己看 diff，尤其是没有测试覆盖的部分
 - `claude` 和 `agy` 按各自的文档接入，2026-12-28 因本机账号状态没有实际跑通验证；`install.sh` 也还没在 macOS / Linux 上实测
+- 联机只在一台电脑上用两个独立进程实测过，还没有用两台电脑或跨公网测过；`claude` 的共享因账号问题没有实测
+- 联机成员现在只能参与讨论和验收，不能改代码
 - 一次小需求的试跑里，讨论加执行用了 18 次模型调用，单个 agent 只要 1 次。小改动直接让一个 agent 做更划算
 - 上下文按字符预算截断，超大仓库可能漏掉相关文件（调 `AIDISCUSS_CONTEXT_BUDGET`）
 - 历史按 `AIDISCUSS_HISTORY_BUDGET` 整条裁剪（从最早开始丢）；被裁掉的发言，其反例在最终判定表里会显示为 `unknown`

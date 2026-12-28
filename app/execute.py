@@ -18,12 +18,12 @@ from typing import Any, Callable, Iterator
 
 from rich.console import Console
 
-from . import gitops
+from . import gitops, progress
 from .config import ModelSpec
 from .context import validate_evidence
 from .gitops import GitError
 from .llm import LLMError, complete, complete_json, run_blocking, run_process
-from .orchestrator import Usage, _load_history, _load_legacy_state
+from .orchestrator import Usage, _headline, _load_history, _load_legacy_state
 from .prompts import SYSTEM, index_counterexamples, render_speech, render_task
 from .schemas import Judgment, ReviewReport, Speech, Task, TaskPlan
 
@@ -38,6 +38,7 @@ LOG_DIR = "execute"
 
 MAX_TASKS = 6
 MAX_REWORK = 2          # 每个任务最多返工次数
+REMOTE_FILES_LIMIT = 120_000  # 附给联机验收者的文件全文上限
 DIFF_LIMIT = 60_000     # 交给验收者的 diff 字符上限
 OUTPUT_TAIL = 4_000     # 检查输出只保留末尾
 DEFAULT_ANSWER = "由实现者按最小改动自行判断，并在说明里写清楚选择"
@@ -91,14 +92,6 @@ def load_session(session: Path) -> dict[str, Any]:
     }
 
 
-def _title(requirement: str) -> str:
-    for line in requirement.splitlines():
-        line = re.sub(r"^需求[:：]\s*", "", line.strip().lstrip("#").strip())
-        if line:
-            return line[:80]
-    return "未命名需求"
-
-
 # ---------------------------------------------------------------- 拆任务
 
 
@@ -113,7 +106,8 @@ def _path_problem(path: str) -> str | None:
     parts = path.split("/")
     if not path or path.startswith("/") or ":" in path or ".." in parts:
         return f"路径不合法或越出仓库: {path!r}"
-    if ".git" in parts:
+    # Windows 和 macOS 不分大小写，Windows 还会忽略末尾的点和空格
+    if any(part.rstrip(". ").lower() == ".git" for part in parts):
         return f"不能修改 .git: {path}"
     return None
 
@@ -255,7 +249,7 @@ async def split_session(
 
     payload = {
         "version": 1,
-        "title": _title(data["requirement"]),
+        "title": _headline(data["requirement"]),
         "repo": str(repo),
         "setup": setup,
         "checks": checks,
@@ -623,6 +617,26 @@ class Executor:
             self.coder, SYSTEM["coder"], prompt, cwd=self.workdir, write=True
         )
 
+    def changed_file_text(self) -> str:
+        """联机成员读不到隔离目录，把改动过的文件全文附上（带行号，方便引用位置）。"""
+        parts = ["# 改动后的文件全文（你读不到仓库，以这里为准）"]
+        room = REMOTE_FILES_LIMIT
+        names = self.changed() | gitops.files_between(
+            self.worktree, self.state["base"], "HEAD"
+        )
+        for name in sorted(names):
+            path = self.worktree / name
+            if not name.startswith(self.prefix) or not path.is_file():
+                continue
+            text = _decode(path.read_bytes())
+            numbered = "\n".join(f"{i}: {t}" for i, t in enumerate(text.splitlines(), 1))
+            if "\0" in text or len(numbered) > room:
+                parts.append(f"## {name[len(self.prefix):]}\n（太大或不是文本，没有附上）")
+                continue
+            room -= len(numbered)
+            parts.append(f"## {name[len(self.prefix):]}\n{numbered}")
+        return "\n\n".join(parts)
+
     async def review(
         self, scope: str, diff: str, checks: str, ce_ids: list[str]
     ) -> tuple[ReviewReport, list[str]]:
@@ -638,7 +652,10 @@ class Executor:
                 "# diff", diff,
             ]
         )
+        if self.reviewer.is_remote:
+            prompt += "\n\n" + self.changed_file_text()
         self.usage.add(SYSTEM["reviewer"], prompt)
+        step = progress.current.begin("验收", self.reviewer.alias)
         report = await complete_json(
             self.reviewer, SYSTEM["reviewer"], prompt, ReviewReport, cwd=self.workdir
         )
@@ -658,13 +675,16 @@ class Executor:
             elif not check.covered:
                 blocking.append(f"反例 {ce} 没有防住：{check.reason}")
         report.verdict = "changes" if blocking else "pass"
+        progress.current.end(step, not blocking, blocking[0] if blocking else report.summary)
         return report, blocking
 
     async def attempt(self, task: Task, number: int, feedback: list[str]) -> list[str]:
         """实现一次并检查；返回问题列表，空表示已通过并提交。"""
         info = self.state["tasks"][task.id]
         console.print(f"  [dim]{task.id} 第 {number} 次实现（{self.coder.alias}）[/dim]")
+        step = progress.current.begin(f"写代码（第 {number} 次）", self.coder.alias)
         summary = await self.implement(task, feedback)
+        progress.current.end(step, note=summary)
         self.log(f"{task.id}-{number}.coder.txt", summary)
         info["summary"] = summary.strip()[-1500:]
         self.check_branch()
@@ -697,9 +717,11 @@ class Executor:
         if outside:
             return [f"改了不允许改的文件，请恢复原样: {', '.join(outside)}"]
 
+        step = progress.current.begin("运行检查命令")
         ok, checks = await run_blocking(
             run_commands, self.payload["checks"], self.workdir, self.repo
         )
+        progress.current.end(step, ok)
         # 检查命令新产生的文件不算实现者的改动
         self.state["noise"] = sorted(
             set(self.state["noise"]) | (self.changed(task) - changed - allowed)
@@ -730,6 +752,7 @@ class Executor:
     async def run_task(self, task: Task) -> bool:
         info = self.state["tasks"][task.id]
         console.rule(f"[bold cyan]{task.id} {task.title}")
+        progress.current.stage(f"{task.id} {task.title}")
         previous = info["status"]
         continuing = previous != "pending" and bool(self.changed(task))
         problems: list[str] = []
@@ -771,6 +794,7 @@ class Executor:
         if len(self.tasks) < 2:  # 只有一个任务时和单任务验收是同一份 diff
             return True
         console.rule("[bold cyan]总验收")
+        progress.current.stage("总验收")
         diff = gitops.git(
             self.workdir, "diff", "--no-ext-diff", "--no-color", "--relative",
             self.state["base"], "HEAD",
@@ -788,6 +812,8 @@ class Executor:
 
     async def run(self) -> str:
         approval = self.check_approval()
+        progress.start(self.session, "execute", self.payload["title"])
+        progress.current.stage("准备隔离目录")
         if (self.session / EXEC_STATE_FILE).is_file():
             console.rule("[bold cyan]继续上次的执行")
             self.resume(approval)
@@ -939,7 +965,14 @@ async def execute_session(
             "请改 ROLE_REVIEWER；如果你只有一家可用，加 --allow-same-family 继续"
         )
     with _session_lock(session):
-        return await Executor(session, models, roles, usage).run()
+        try:
+            status = await Executor(session, models, roles, usage).run()
+        except BaseException as exc:
+            progress.current.finish("failed", str(exc) or "已停止")
+            raise
+    message = "全部完成" if status == "done" else "有需要你处理的问题，见 result.md"
+    progress.current.finish("done" if status == "done" else "attention", message)
+    return status
 
 
 __all__ = [

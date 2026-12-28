@@ -10,6 +10,7 @@ from pathlib import Path
 
 from rich.console import Console
 
+from . import progress
 from .config import ModelSpec, build_roles
 from .context import (
     CONTEXT_BUDGET_CHARS,
@@ -151,9 +152,18 @@ async def _ask(
 async def _ask_safe(
     spec: ModelSpec, role: str, user_prompt: str, usage: Usage
 ) -> Speech | SkepticReport | None:
+    step = progress.current.begin(role, spec.alias)
     try:
-        return await _ask(spec, role, user_prompt, usage)
+        result = await _ask(spec, role, user_prompt, usage)
+        note = (
+            result.proposal
+            if isinstance(result, Speech)
+            else f"提出 {len(result.counterexamples)} 条反例"
+        )
+        progress.current.end(step, note=note)
+        return result
     except (LLMError, ValueError) as exc:
+        progress.current.end(step, ok=False, note=str(exc))
         console.print(f"  [red]x {role} 失败: {exc}[/red]")
         return None
 
@@ -317,8 +327,45 @@ async def run_discussion(
     plan_scope: str = "latest",
     usage: Usage | None = None,
 ) -> tuple[str, Path]:
-    """执行一次完整讨论，返回 (markdown, 会话目录)。
+    """执行一次完整讨论，返回 (markdown, 会话目录)。"""
+    try:
+        result = await _run_discussion(
+            repo=repo,
+            requirement=requirement,
+            models=models,
+            max_rounds=max_rounds,
+            out_dir=out_dir,
+            use_scout=use_scout,
+            resume_dir=resume_dir,
+            context_budget=context_budget,
+            history_budget=history_budget,
+            include_minutes=include_minutes,
+            plan_scope=plan_scope,
+            usage=usage,
+        )
+    except BaseException as exc:
+        progress.current.finish("failed", str(exc) or "已停止")
+        raise
+    progress.current.finish("done", "方案已生成")
+    return result
 
+
+async def _run_discussion(
+    *,
+    repo: Path,
+    requirement: str,
+    models: dict[str, ModelSpec],
+    max_rounds: int,
+    out_dir: Path | None,
+    use_scout: bool,
+    resume_dir: Path | None,
+    context_budget: int | None,
+    history_budget: int | None,
+    include_minutes: bool,
+    plan_scope: str,
+    usage: Usage | None,
+) -> tuple[str, Path]:
+    """
     resume_dir 非空时从该目录的 state.json 续跑；此时 requirement / repo
     以 state.json 记录的为准（CLI 传入值被忽略）。
     """
@@ -363,16 +410,22 @@ async def run_discussion(
         priority_files = state.get("priority_files", [])
         history = _load_history(state.get("history", []))
         max_rounds = max(max_rounds, int(state.get("max_rounds", max_rounds)))
+        progress.start(session_dir, "discuss", _headline(requirement))
         console.rule(f"[bold cyan]续跑 {session_dir.name}")
         console.print(
             f"  已完成 {rounds_done} 轮，历史 {len(history)} 条，目标 {max_rounds} 轮"
         )
     else:
         console.rule("[bold cyan]1 准备上下文")
+        session_dir = _new_session_dir(requirement, out_dir)
+        progress.start(session_dir, "discuss", _headline(requirement))
+        progress.current.stage("准备材料")
         if use_scout:
             files = list_text_files(repo)
             console.print(f"  候选文件 {len(files)} 个，正在挑选")
+            step = progress.current.begin("scout", models[roles["scout"]].alias)
             picked = await _scout(models[roles['scout']], requirement, files, usage)
+            progress.current.end(step, note=f"选中 {len(picked)} 个文件")
             priority_files = existing_paths(repo, picked, limit=8)
             if priority_files:
                 console.print(f"  [yellow]选中: {', '.join(priority_files)}[/yellow]")
@@ -382,7 +435,6 @@ async def run_discussion(
         )
         console.print(f"  材料包 {len(context_pack):,} 字符")
 
-        session_dir = _new_session_dir(requirement, out_dir)
         _write_text(session_dir / "context.md", context_pack)
         console.print(f"  会话目录 {session_dir}")
 
@@ -401,6 +453,7 @@ async def run_discussion(
     # ---------- 第 1 轮：独立立场（互相不可见） ----------
     if rounds_done < 1:
         console.rule("[bold cyan]2 第 1 轮  独立立场")
+        progress.current.stage("第 1 轮：各自提方案")
         tasks = [
             _ask_safe(
                 models[roles[role]],
@@ -445,6 +498,7 @@ async def run_discussion(
     # ---------- 交叉质询 ----------
     for round_no in range(rounds_done + 1, max_rounds + 1):
         console.rule(f"[bold cyan]3 第 {round_no} 轮  交叉质询")
+        progress.current.stage(f"第 {round_no} 轮：互相挑错")
         history_text = render_history(history, budget_chars=history_budget)
         tasks = [
             _ask_safe(
@@ -505,6 +559,9 @@ async def run_discussion(
 
     # ---------- 裁决 ----------
     console.rule("[bold cyan]4 裁决")
+    if not history:
+        raise LLMError("第 1 轮没有任何角色成功回答，没法裁决。请运行 setup 检查模型")
+    progress.current.stage("裁决")
     if not unresolved_known and rounds_done > 0:
         console.print("  [yellow]旧会话缺未解决分歧清单，先跑一次主持人归纳[/yellow]")
         report = await _host(
@@ -532,12 +589,15 @@ async def run_discussion(
             + "\n\n同时判断 skeptic 反例成立与否。"
         ),
     )
+    step = progress.current.begin("judge", models[roles["judge"]].alias)
     try:
         usage.add(SYSTEM["judge"], judge_user)
         judgment = await complete_json(
             models[roles['judge']], SYSTEM["judge"], judge_user, Judgment
         )
+        progress.current.end(step, note=judgment.final_approach)
     except (LLMError, ValueError) as exc:
+        progress.current.end(step, ok=False, note=str(exc))
         console.print(f"  [red]x 裁决失败: {exc}[/red]")
         console.print(
             f"  [yellow]进度已保存，可用 --resume \"{session_dir}\" 重试裁决[/yellow]"
@@ -594,16 +654,29 @@ async def _host(
         extra_context=extra_context,
         focus="判断讨论是否可以收敛，并列出仍未解决的分歧。",
     )
+    step = progress.current.begin("host", spec.alias)
     try:
         usage.add(SYSTEM["host"], user)
-        return await complete_json(spec, SYSTEM["host"], user, HostReport)
+        report = await complete_json(spec, SYSTEM["host"], user, HostReport)
+        progress.current.end(step, note=report.summary)
+        return report
     except (LLMError, ValueError) as exc:
+        progress.current.end(step, ok=False, note=str(exc))
         console.print(f"  [yellow]主持人调用失败({exc})，按未收敛处理[/yellow]")
         return HostReport(
             converged=False,
             unresolved=["主持人不可用，请人工确认是否收敛"],
             summary="",
         )
+
+
+def _headline(text: str) -> str:
+    """需求的第一行，用来显示标题。"""
+    for line in text.splitlines():
+        line = re.sub(r"^需求[:：]\s*", "", line.strip().lstrip("#").strip())
+        if line:
+            return line[:80]
+    return "未命名需求"
 
 
 def _slug(text: str, limit: int = 24) -> str:

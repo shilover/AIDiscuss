@@ -78,7 +78,7 @@ if (-not (Test-Path -LiteralPath $python)) {
     $extra = @($base | Select-Object -Skip 1)
     if ((Invoke-Native $base[0] ($extra + @('-m', 'venv', (Join-Path $projectRoot '.venv')))) -ne 0) { throw '创建 .venv 失败' }
 }
-if ((Invoke-Native -Quiet $python @('-c', 'import httpx, pydantic, rich, typer')) -ne 0) {
+if ((Invoke-Native -Quiet $python @('-c', 'import cryptography, httpx, pydantic, rich, typer')) -ne 0) {
     Write-Host '安装依赖 ...'
     if ((Invoke-Native $python @('-m', 'pip', 'install', '-q', '-r', (Join-Path $projectRoot 'requirements.txt'))) -ne 0) { throw '安装依赖失败，请检查网络或 pip 镜像设置' }
 }

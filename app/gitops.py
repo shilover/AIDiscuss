@@ -76,6 +76,11 @@ def changed_files(cwd: Path) -> set[str]:
     return {name for name in names if name and not is_junk(name)}
 
 
+def files_between(cwd: Path, old: str, new: str) -> set[str]:
+    names = git(cwd, "diff", "--name-only", "--no-renames", "--no-ext-diff", "-z", old, new)
+    return {name for name in names.split("\0") if name}
+
+
 def new_files(cwd: Path) -> set[str]:
     """HEAD 里没有的文件，不管有没有暂存过。"""
     staged = git(

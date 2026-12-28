@@ -60,6 +60,38 @@ def _boot() -> dict:
     return build_models()
 
 
+def _use_roles(models: dict, defaults: dict[str, str], overrides: list[str]) -> dict[str, str]:
+    """应用 --role，并把用到的联机成员模型加进注册表。"""
+    from .remote import add_remote_models, split_alias
+    from .room import RoomError
+
+    for item in overrides:
+        role, _, alias = item.partition("=")
+        if role not in defaults or not alias:
+            console.print(f"--role 写法不对: {item}，可用角色: {', '.join(defaults)}",
+                          style="red", markup=False)
+            raise typer.Exit(code=2)
+        os.environ[f"ROLE_{role.upper()}"] = alias  # 编排器从环境变量读角色
+        defaults[role] = alias
+    try:
+        add_remote_models(models, list(defaults.values()))
+    except RoomError as exc:
+        console.print(str(exc), style="red", markup=False)
+        raise typer.Exit(code=3) from exc
+    fixed = [r for r in ("splitter", "coder") if split_alias(defaults.get(r, ""))]
+    if fixed:
+        console.print(f"{'、'.join(fixed)} 要直接读写你的仓库，只能用本机模型",
+                      style="red", markup=False)
+        raise typer.Exit(code=2)
+    remote = sorted({alias for alias in defaults.values() if split_alias(alias)})
+    if remote:
+        console.print(
+            f"需求和相关代码会发给 {'、'.join(remote)}，经房主转发，由对方的模型服务商处理。",
+            style="yellow", markup=False,
+        )
+    return defaults
+
+
 def _require_models(models: dict, roles: dict[str, str]) -> None:
     """角色用到的模型必须能找到；不真实调用，账号问题由 setup / doctor 检查。"""
     problems: list[str] = []
@@ -67,6 +99,8 @@ def _require_models(models: dict, roles: dict[str, str]) -> None:
         spec = models.get(alias)
         if spec is None:
             problems.append(f"{role} 配置的模型 {alias} 不存在")
+        elif spec.is_remote:
+            continue
         elif spec.is_cli and not spec.cli_available():
             problems.append(f"{role} 用的 {alias} 没找到命令行程序")
         elif not spec.is_cli and not spec.api_key:
@@ -113,6 +147,9 @@ def discuss(
         "--plan-scope",
         help="方案第2~4节取哪些发言：latest=每个角色只取最终立场；all=所有轮次",
     ),
+    role: list[str] = typer.Option(
+        [], "--role", help="这一次换用别的模型，例如 skeptic=李四/codex，可重复"
+    ),
 ) -> None:
     """针对一个功能改动，组织多个模型讨论并产出落地方案。"""
     models = _boot()
@@ -143,7 +180,7 @@ def discuss(
             )
             raise typer.Exit(code=2)
 
-    _require_models(models, build_roles())
+    _require_models(models, _use_roles(models, build_roles(), role))
 
     from .orchestrator import run_discussion
 
@@ -182,6 +219,9 @@ def split(
         [], "--setup", help="在隔离目录里准备环境的命令，例如 npm ci，可重复"
     ),
     no_check: bool = typer.Option(False, "--no-check", help="确实没有可用的检查命令"),
+    role: list[str] = typer.Option(
+        [], "--role", help="这一次换用别的模型，例如 skeptic=李四/codex，可重复"
+    ),
 ) -> None:
     """把讨论出的方案拆成任务清单，供你确认。"""
     models = _boot()
@@ -190,8 +230,8 @@ def split(
         console.print("[red]请用 --check 给出检查命令，例如 --check \"npm test\"[/red]")
         console.print("确实没有的话加 --no-check，但只剩模型验收，可靠性会低很多。")
         raise typer.Exit(code=2)
-    roles = build_exec_roles()
-    _require_models(models, {"splitter": roles["splitter"]})
+    roles = _use_roles(models, {"splitter": build_exec_roles()["splitter"]}, role)
+    _require_models(models, roles)
 
     from .execute import split_session
     from .orchestrator import Usage
@@ -257,12 +297,16 @@ def execute(
     allow_same_family: bool = typer.Option(
         False, "--allow-same-family", help="允许写代码和验收用同一厂家的模型"
     ),
+    role: list[str] = typer.Option(
+        [], "--role", help="这一次换用别的模型，例如 skeptic=李四/codex，可重复"
+    ),
 ) -> None:
     """按确认过的清单实现、检查、验收。只改独立分支，可重复运行以续跑。"""
     models = _boot()
     session = _session_dir(session)
-    roles = build_exec_roles()
-    _require_models(models, {r: roles[r] for r in ("coder", "reviewer")})
+    configured = build_exec_roles()
+    roles = _use_roles(models, {r: configured[r] for r in ("coder", "reviewer")}, role)
+    _require_models(models, roles)
 
     from .execute import RESULT_FILE, execute_session
     from .orchestrator import Usage
@@ -299,6 +343,17 @@ def _run_step(coro, retry_hint: str = ""):  # noqa: ANN001, ANN202
         if retry_hint:
             console.print(retry_hint)
         raise typer.Exit(code=130) from None
+
+
+@app.command()
+def gui(
+    no_browser: bool = typer.Option(False, "--no-browser", help="只显示网址，不自动打开浏览器"),
+) -> None:
+    """打开图形界面：看进度、开房间、和朋友共用模型。"""
+    _boot()
+    from .gui import run_gui
+
+    run_gui(lambda text: console.print(text, markup=False, soft_wrap=True), not no_browser)
 
 
 @app.command("setup")
@@ -343,6 +398,7 @@ def setup_cmd(
         return
     values = {f"{a.upper()}_TRANSPORT": spec.transport for a, spec in available.items()}
     values.update({f"ROLE_{role.upper()}": alias for role, alias in roles.items()})
+    values["AIDISCUSS_WORKING_MODELS"] = ",".join(available)  # 界面只列实测能用的
     update_env(ROOT / ".env", values)
     console.print(f"已写入 [cyan]{ROOT / '.env'}[/cyan]（原文件备份为 .env.bak）")
 

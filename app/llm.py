@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import os
 import re
@@ -9,6 +10,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -48,11 +50,49 @@ def _render_prompt(spec: ModelSpec, text: str) -> list[str]:
     return [spec.cli_prompt_flag, text] if spec.cli_prompt_flag else [text]
 
 
+DSH_ISOLATED_TASK = (
+    "Do the task described in AGENTS.md, which is already included in your instructions. "
+    "Output only what it asks for, with no extra commentary."
+)
+
+
+@functools.lru_cache(maxsize=4)
+def dsh_no_tools_patch(command: tuple[str, ...]) -> str:
+    """生成关掉 dsh 全部工具的补丁。插件名随版本变化，所以现查现写。"""
+    _, out, _ = run_process([*command, "--dump-config"], timeout=60)
+    entries = re.findall(
+        r"^- id: (\S+)\r?\n  name: (.+?)\r?$", out.decode("utf-8", "replace"), re.MULTILINE
+    )
+    if not any(name == "tool-fs" for name, _ in entries):
+        raise LLMError("这个版本的 dsh 结构不认识，无法关掉工具")
+    off = r"(tool-(?!result)|web|skill|subagent|workflow|code-runtime|plan-mode)"
+    lines = [
+        f"- id: {name}\n  name: {package}\n  disabled: true\n"
+        for name, package in entries
+        if re.match(off, name)
+    ]
+    # 没有读文件的工具，材料改由 AGENTS.md 带进去，默认上限只有 64 KB
+    package = dict(entries).get("agent-instructions", "'@deepseek-ai/dsh-agent-instructions'")
+    lines.append(
+        f"- id: agent-instructions\n  name: {package}\n  config:\n    maxBytes: 8000000\n"
+    )
+    return "".join(lines)
+
+
 def _build_cli_invocation(
-    spec: ModelSpec, system: str, user: str, temp_dir: str, *, write: bool = False
+    spec: ModelSpec,
+    system: str,
+    user: str,
+    temp_dir: str,
+    *,
+    write: bool = False,
+    isolated: bool = False,
 ) -> tuple[list[str], str | None, Path | None]:
     """构造 CLI 调用。返回 (argv, stdin_text, 结果文件)。"""
-    argv = list(spec.cli_write_command if write else spec.cli_command)
+    if isolated:
+        argv = list(spec.cli_isolated_command)
+    else:
+        argv = list(spec.cli_write_command if write else spec.cli_command)
     if spec.cli_model_flag and spec.cli_model:
         argv += [spec.cli_model_flag, spec.cli_model]
     result_file: Path | None = None
@@ -66,6 +106,14 @@ def _build_cli_invocation(
     elif system:
         # 没有 system 参数通道的 CLI，把 system 拼进正文
         body = f"{system}\n\n{user}"
+
+    if "{no_tools}" in argv:
+        patch = Path(temp_dir) / "no-tools.yml"
+        base = tuple(argv[: argv.index("--patch")])
+        patch.write_text(dsh_no_tools_patch(base), encoding="utf-8")
+        argv[argv.index("{no_tools}")] = str(patch)
+        (Path(temp_dir) / "AGENTS.md").write_text(body, encoding="utf-8")
+        return [*argv, DSH_ISOLATED_TASK], None, result_file
 
     if spec.cli_prompt_mode == "file":
         # 走临时文件：不受命令行长度限制
@@ -127,6 +175,7 @@ def run_process(
     stdin_text: str | None = None,
     timeout: float | None = None,
     shell: bool = False,
+    on_start: Callable[[subprocess.Popen], None] | None = None,
 ) -> tuple[int, bytes, bytes]:
     """运行命令并返回 (退出码, stdout, stderr)；超时结束整个进程树后抛 TimeoutExpired。"""
     proc = subprocess.Popen(
@@ -141,6 +190,8 @@ def run_process(
     )
     data = stdin_text.encode("utf-8") if stdin_text is not None else None
     _ACTIVE.add(proc)
+    if on_start:
+        on_start(proc)
     try:
         out, err = proc.communicate(data, timeout=timeout)
     except BaseException:  # 超时、Ctrl+C 都不能留下还在改文件的子进程
@@ -162,6 +213,8 @@ def _run_cli(
     *,
     cwd: Path | None = None,
     write: bool = False,
+    isolated: bool = False,
+    on_start: Callable[[subprocess.Popen], None] | None = None,
 ) -> str:
     """调用一次 CLI。
 
@@ -170,10 +223,12 @@ def _run_cli(
     """
     if write and not (spec.can_write and cwd):
         raise LLMError(f"模型 {spec.alias} 不能用来写代码")
+    if isolated and (write or cwd or not spec.can_isolate):
+        raise LLMError(f"模型 {spec.alias} 不支持隔离调用")
     temp_dir = tempfile.mkdtemp(prefix="aidiscuss_")
     try:
         argv, stdin_text, result_file = _build_cli_invocation(
-            spec, system, user, temp_dir, write=write
+            spec, system, user, temp_dir, write=write, isolated=isolated
         )
         argv[0] = _resolve_program(argv[0])
         env = dict(os.environ)
@@ -185,6 +240,7 @@ def _run_cli(
                 env=env,
                 stdin_text=stdin_text,
                 timeout=spec.cli_timeout,
+                on_start=on_start,
             )
         except (FileNotFoundError, PermissionError) as exc:
             raise LLMError(f"找不到或无法运行 CLI 命令 {argv[0]!r}: {exc}") from exc
@@ -356,10 +412,21 @@ async def complete(
     max_tokens: int | None = None,
     cwd: Path | None = None,
     write: bool = False,
+    isolated: bool = False,
+    on_start: Callable[[subprocess.Popen], None] | None = None,
 ) -> str:
     """cwd / write 只对 CLI 有效：api 传输没有读写文件的能力。"""
+    if spec.is_remote:
+        if write:
+            raise LLMError("联机成员的模型不能写你的代码")
+        from .remote import ask_remote  # 延迟导入：不联机时用不到
+
+        return await ask_remote(spec, system, user)
     if spec.is_cli:
-        return await run_blocking(_run_cli, spec, system, user, cwd=cwd, write=write)
+        return await run_blocking(
+            _run_cli, spec, system, user,
+            cwd=cwd, write=write, isolated=isolated, on_start=on_start,
+        )
     if write:
         raise LLMError(f"模型 {spec.alias} 走的是 api，不能用来写代码")
 
