@@ -12,3 +12,5 @@ skills/aidiscuss/runtime.conf
 _run_*.log
 requirements/*
 !requirements/_template.md
+generators.json
+workflows/

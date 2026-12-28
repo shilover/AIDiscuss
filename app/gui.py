@@ -83,7 +83,7 @@ class Gui:
 
         # 检测本机模型较慢，只在启动时做一次
         self.models = [a for a, s in build_models().items()
-                       if (s.cli_available() if s.is_cli else s.api_key)]
+                       if s.ready]
         tested = os.environ.get("AIDISCUSS_WORKING_MODELS", "").split(",")
         self.models = [a for a in self.models if a in tested] or self.models
         self.server = _LocalServer(("127.0.0.1", 0), Handler)
@@ -107,15 +107,15 @@ class Gui:
         elif path == "/invite":
             return {"code": node.invite()}
         elif path == "/leave":
-            node.leave()
+            node.quit_room()
         elif path == "/kick":
             node.kick(str(body["member"]))
         elif path == "/share":
             node.set_shared(str(body["alias"]), bool(body["on"]))
         elif path == "/limit":
-            node.limit = max(0, min(int(body["limit"]), 1000))
-        elif path == "/auto":
-            node.set_auto_accept(bool(body["on"]))
+            node.set_limit(int(body["limit"]))
+        elif path == "/settings":
+            node.change_settings({str(body["name"]): body["on"]})
         elif path == "/progress":
             node.share_progress = bool(body["on"])
         elif path == "/decide":
@@ -178,7 +178,7 @@ class Gui:
             raise RoomError(output.strip()[-600:] or "讨论没能启动")
 
     def close(self) -> None:
-        self.node.leave()
+        self.node.shutdown()
         self.server.shutdown()
 
 

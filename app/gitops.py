@@ -40,6 +40,34 @@ def git(cwd: Path, *args: str, check: bool = True) -> str:
     return out.decode("utf-8", errors="replace")
 
 
+def git_bytes(cwd: Path, *args: str) -> bytes:
+    """读取文件内容用，不解码。"""
+    code, out, err = run_process(["git", "-c", "core.quotepath=false", *args], cwd=cwd,
+                                 timeout=GIT_TIMEOUT)
+    if code != 0:
+        raise GitError(f"git {args[0]} 失败: {err.decode('utf-8', 'replace').strip()[-300:]}")
+    return out
+
+
+def remote_changes(cwd: Path, base: str, commit: str) -> dict[str, bytes | None]:
+    """两个提交之间改了哪些文件，返回 {路径: 新内容}，删除为 None。只接受普通文件。"""
+    if git(cwd, "merge-base", base, commit).strip() != base:
+        raise GitError("交回的提交不是从约定的基线开始的")
+    fields = git(cwd, "diff", "--raw", "-z", "--no-abbrev", "--no-renames", base, commit).split("\0")
+    changes: dict[str, bytes | None] = {}
+    for meta, path in zip(fields[::2], fields[1::2]):
+        _, new_mode, _, blob, _ = meta.lstrip(":").split(" ")
+        if new_mode == "000000":
+            changes[path] = None
+            continue
+        if new_mode not in ("100644", "100755"):
+            raise GitError(f"{path} 不是普通文件")
+        if int(git(cwd, "cat-file", "-s", blob)) > 20_000_000:
+            raise GitError(f"{path} 太大")
+        changes[path] = git_bytes(cwd, "cat-file", "blob", blob)
+    return changes
+
+
 def repo_root(path: Path) -> tuple[Path, str]:
     """返回 (仓库根, path 相对仓库根的前缀，形如 "sub/dir/" 或 "")。"""
     try:

@@ -1,0 +1,19 @@
+{
+  "generators": [
+    {
+      "name": "sdxl",
+      "kind": "image",
+      "note": "本机 ComfyUI",
+      "comfyui": "http://127.0.0.1:8188",
+      "workflow": "workflows/sdxl.json"
+    },
+    {
+      "name": "music",
+      "kind": "audio",
+      "note": "本机音乐模型",
+      "command": ["python", "D:/tools/music/generate.py", "--prompt-file", "{prompt_file}", "--seconds", "{seconds}", "--seed", "{seed}", "--out", "{out}"],
+      "suffix": ".wav",
+      "timeout": 1800
+    }
+  ]
+}

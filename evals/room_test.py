@@ -69,9 +69,9 @@ class Party:
 
     def __init__(self, *guests: str, run=echo) -> None:  # noqa: ANN001
         self.nodes: dict[str, Node] = {}
-        for index, name in enumerate(("甲", *guests)):
-            item = Node({a: spec(a) for a in ("codex", "deepseek")}, run)
-            item._client_id = lambda i=index, n=name: f"{i:032d}"  # type: ignore[method-assign]
+        for name in ("甲", *guests):
+            home = Path(tempfile.mkdtemp(dir=os.environ["AIDISCUSS_RUNTIME"]))
+            item = Node({a: spec(a) for a in ("codex", "deepseek")}, run, home)
             item.share_progress = False
             self.nodes[name] = item
         self.nodes["甲"].host("甲", 0)
@@ -91,13 +91,14 @@ class Party:
                 m["name"] == name and any(a["alias"] == alias for a in m["agents"])
                 for m in i.members))
 
-    def ask(self, sender: str, target: str, text: str = "问题", alias: str = "codex") -> dict:
+    def ask(self, sender: str, target: str, text: str = "问题", alias: str = "codex",
+            kind: str = "ask") -> dict:
         """像 ask_remote 一样发请求并等结果。"""
         client = self[sender].client
         assert client
         member = next(m["id"] for m in self[sender].members if m["name"] == target)
         job = os.urandom(8).hex()
-        client.call("/ask", {"id": job, "to": member, "agent": alias, "role": "skeptic",
+        client.call("/ask", {"id": job, "to": member, "agent": alias, "kind": kind, "role": "skeptic",
                              "title": "测试", "system": "系统", "user": text})
         while True:
             reply = client.call("/wait", {"job": job, "wait": 5}, 20)
@@ -214,11 +215,10 @@ def test_presence_and_answer(base: Path) -> None:
 
 def test_auto_accept(base: Path) -> None:
     with party("乙", "丙") as p:
-        raises(RoomError, lambda: Node({}).set_auto_accept(True), "先进房间")
         p.share("乙")
         first = p.background("甲", "乙")
         p.pending("乙")
-        p["乙"].set_auto_accept(True)  # 已经在等的也一起放行
+        p["乙"].change_settings({"accept_ask": True})  # 已经在等的也一起放行
         wait(lambda: first)
         assert first["state"] == "done"
         assert p.ask("丙", "乙")["state"] == "done"
@@ -226,14 +226,18 @@ def test_auto_accept(base: Path) -> None:
         wait(lambda: not next(m for m in p["甲"].members if m["name"] == "乙")["agents"])
         raises(RoomError, lambda: p.ask("甲", "乙"), "没有共享")
         p["乙"].limit = 20
-        p["乙"].set_auto_accept(False)
+        p["乙"].change_settings({"accept_ask": False})
         wait(lambda: next(m for m in p["甲"].members if m["name"] == "乙")["agents"])
         box = p.background("甲", "乙")
         p["乙"].decide(p.pending("乙").id, "refuse")  # 关掉后又要逐个问
         wait(lambda: box)
-        p["乙"].set_auto_accept(True)
-        p["乙"].leave()
-        assert not p["乙"].auto_accept
+        # 替别人写代码是另一个开关
+        p["乙"].change_settings({"accept_ask": True})
+        box = p.background("甲", "乙", kind="code")
+        p["乙"].decide(p.pending("乙").id, "refuse")
+        wait(lambda: box)
+        p["乙"].quit_room()  # 换一批人之前自动关掉
+        assert not p["乙"].state()["settings"]["accept_ask"]
 
 
 def test_refuse(base: Path) -> None:
@@ -341,6 +345,60 @@ def test_limit(base: Path) -> None:
         raises(RoomError, lambda: p.ask("甲", "乙"), "没有共享")
 
 
+def test_rejoin_after_restart(base: Path) -> None:
+    """两边都重启：邀请码不变，自动回来，恢复共享和自动同意。"""
+    p = Party("乙")
+    try:
+        for item in p.nodes.values():
+            item.change_settings({"rejoin": True})
+        p.share("乙")
+        p["乙"].change_settings({"accept_ask": True})
+        port, homes = p["甲"].server.port, {n: i.home for n, i in p.nodes.items()}
+        for item in p.nodes.values():
+            item.shutdown()
+        wait(lambda: not p["乙"].rejoining)
+        for name, home in homes.items():
+            p.nodes[name] = Node({a: spec(a) for a in ("codex", "deepseek")}, echo, home)
+            p[name].resume()
+        wait(lambda: p["甲"].client and p["乙"].client, 20)
+        assert p["甲"].server.port == port and p["甲"].invite() == p.code
+        wait(lambda: any(m["agents"] for m in p["甲"].members), 15)
+        assert p.ask("甲", "乙")["state"] == "done"
+    finally:
+        for item in p.nodes.values():
+            item.change_settings({"rejoin": False})
+        p.close()
+
+
+def test_new_room_resets_accept(base: Path) -> None:
+    with party() as p:
+        p["甲"].change_settings({"accept_task": True, "approve": True})
+        p["甲"].quit_room()
+        p["甲"].change_settings({"accept_task": True})
+        p["甲"].host("甲", 0)
+        now = p["甲"].state()["settings"]
+        assert not now["accept_task"] and now["approve"]
+
+
+def test_file_transfer(base: Path) -> None:
+    room = Room()
+    a, b = room.join(room.key, "甲", "a"), room.join(room.key, "乙", "b")
+    room.sync(b, [{"alias": "sd", "kinds": ["image", "bad"]}], [])
+    raises(RoomError, lambda: room.ask(a, {"id": "1" * 16, "to": b.id, "agent": "sd"}), "不接受")
+    room.ask(a, {"id": "1" * 16, "to": b.id, "agent": "sd", "kind": "image", "user": "{}"})
+    room.poll(b, ["sd"], 0)
+    room.update(b, "1" * 16, "running", "")
+    data = os.urandom(room_mod.CHUNK + 500)
+    assert room.put_file(b, "1" * 16, "raw-1.png", 0, data[: room_mod.CHUNK])
+    for _ in range(2):  # 重发同一块
+        assert room.put_file(b, "1" * 16, "raw-1.png", room_mod.CHUNK, data[room_mod.CHUNK :])
+    first, total = room.get_file(a, "1" * 16, "raw-1.png", 0)
+    assert total == len(data) and first + room.get_file(a, "1" * 16, "raw-1.png", len(first))[0] == data
+    raises(RoomError, lambda: room.put_file(b, "1" * 16, "../x.png", 0, b""), "不能传")
+    raises(RoomError, lambda: room.put_file(b, "1" * 16, "raw-1.png", 99_999_999, b""), "对不上")
+    raises(RoomError, lambda: room.get_file(b, "1" * 16, "raw-1.png", 0), "不存在")
+
+
 def test_kick_and_host_leaves(base: Path) -> None:
     with party("乙", "丙") as p:
         wait(lambda: len(p["甲"].members) == 3)
@@ -417,7 +475,7 @@ def test_abandoned_request_stops(base: Path) -> None:
 def test_lost_ask_is_not_charged_twice(base: Path) -> None:
     with party("乙") as p:
         p.share("乙")
-        p["乙"].set_auto_accept(True)
+        p["乙"].change_settings({"accept_ask": True})
         real, sent = p["甲"].client, []
 
         class Flaky:
@@ -475,7 +533,7 @@ def test_secrets(base: Path) -> None:
 def test_remote_models(base: Path) -> None:
     with party("乙") as p:
         p.share("乙")
-        p["乙"].trusted.add(next(m["id"] for m in p["乙"].members if m["name"] == "甲"))
+        p["乙"].trusted.add((next(m["id"] for m in p["乙"].members if m["name"] == "甲"), "ask"))
         # 其他测试也在写默认位置，这里单独放
         remote.session_file = lambda: base / "room.json"
         p["甲"].client.save(remote.session_file())
@@ -531,7 +589,7 @@ def test_gui_is_local_only(base: Path) -> None:
         assert code == 200 and json.loads(text)["agents"][0]["alias"] == "codex"
         for path, body in (("/discuss", {"text": "x", "repo": "相对路径"}), ("/join", {"code": "坏", "name": "a"}),
                            ("/open", {"session": str(base)}), ("/host", {"name": "a", "port": 99999}),
-                           ("/limit", {"limit": "abc"}), ("/nothing", {})):
+                           ("/limit", {"limit": "abc"}), ("/settings", {"name": "approve", "on": "yes"}), ("/nothing", {})):
             code, text, _ = request("POST", path, token=gui.token, body=json.dumps(body))
             assert code == 400 and json.loads(text)["error"], path
     finally:
@@ -551,19 +609,21 @@ def test_cli_roles(base: Path) -> None:
         return done.returncode, " ".join((done.stdout + done.stderr).split())
 
     asked = ("discuss", "-r", "x", "--repo", str(base), "--role")
-    checks = [((*asked, "nobody=codex"), "写法不对"), ((*asked, "skeptic=李四/codex"), "加入房间"),
+    checks = [((*asked, "nobody=codex"), "写法不对"), ((*asked, "skeptic=李四/codex"), "进房间"),
               (("execute", "-s", str(base), "--role", "coder=李四/codex"), "")]
     with ThreadPoolExecutor(3) as pool:
         for (code, text), (_, want) in zip(pool.map(lambda c: cli(*c[0]), checks), checks):
             assert code in (2, 3) and want in text, text
 
 
-def main() -> None:
-    tests = [(n, f) for n, f in globals().items() if n.startswith("test_") and callable(f)]
+def main(found: dict | None = None) -> None:
+    found = globals() if found is None else found
+    tests = [(n, f) for n, f in found.items() if n.startswith("test_") and callable(f)]
     if sys.argv[1:]:
         tests = [(n, f) for n, f in tests if any(word in n for word in sys.argv[1:])]
     top = Path(tempfile.mkdtemp(prefix="aidiscuss_test_"))
     os.environ["AIDISCUSS_RUNTIME"] = str(top / "runtime")
+    (top / "runtime").mkdir()
 
     def run(item):  # noqa: ANN001, ANN202
         name, func = item

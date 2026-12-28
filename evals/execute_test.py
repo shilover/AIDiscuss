@@ -135,7 +135,7 @@ class Case:
 
         def spec(alias: str, family: str, run) -> SimpleNamespace:  # noqa: ANN001
             return SimpleNamespace(alias=alias, family=family, can_write=True, run=run,
-                                   is_remote=self.remote_review and alias == "r")
+                                   ready=True, is_remote=self.remote_review and alias == "r")
 
         models = {
             "s": spec("s", "x", lambda user, cwd: self.plan),

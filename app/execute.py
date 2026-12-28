@@ -5,10 +5,12 @@
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
 import re
+import secrets
 import subprocess
 import tempfile
 from contextlib import contextmanager
@@ -18,13 +20,17 @@ from typing import Any, Callable, Iterator
 
 from rich.console import Console
 
-from . import gitops, progress
+from . import gitops, patch, progress, settings
+from .cluster import TaskOrder, TaskReport, hooks_dir, remote_id
 from .config import ModelSpec
 from .context import validate_evidence
 from .gitops import GitError
-from .llm import LLMError, complete, complete_json, run_blocking, run_process
+from .patch import Changes, CodePatch, PatchError
+from .llm import LLMError, complete, complete_json, extract_json, run_blocking, run_process
 from .orchestrator import Usage, _headline, _load_history, _load_legacy_state
 from .prompts import SYSTEM, index_counterexamples, render_speech, render_task
+from .remote import request
+from .room import RoomClient, RoomError
 from .schemas import Judgment, ReviewReport, Speech, Task, TaskPlan
 
 console = Console()
@@ -35,6 +41,7 @@ APPROVAL_FILE = "approval.json"
 EXEC_STATE_FILE = "execute_state.json"
 RESULT_FILE = "result.md"
 LOG_DIR = "execute"
+CODE_APPROVALS = "code_approvals.json"
 
 MAX_TASKS = 6
 MAX_REWORK = 2          # 每个任务最多返工次数
@@ -44,8 +51,15 @@ OUTPUT_TAIL = 4_000     # 检查输出只保留末尾
 DEFAULT_ANSWER = "由实现者按最小改动自行判断，并在说明里写清楚选择"
 
 
+OMITTED = "（太大或不是文本，没有附上）"
+
+
 class ExecuteError(RuntimeError):
     """需要用户处理才能继续的问题，直接显示给用户。"""
+
+
+class NeedsHuman(RuntimeError):
+    """别人写的代码要先给人看过才能运行。"""
 
 
 # ---------------------------------------------------------------- 读写
@@ -109,10 +123,14 @@ def _path_problem(path: str) -> str | None:
     # Windows 和 macOS 不分大小写，Windows 还会忽略末尾的点和空格
     if any(part.rstrip(". ").lower() == ".git" for part in parts):
         return f"不能修改 .git: {path}"
+    if gitops.is_junk(path):
+        return f"缓存文件不会被提交，不要列进任务: {path}"
     return None
 
 
-def validate_plan(plan: TaskPlan, repo: Path, valid_ids: set[str]) -> list[str]:
+def validate_plan(
+    plan: TaskPlan, repo: Path, valid_ids: set[str], team: dict[str, Any] | None = None
+) -> list[str]:
     """检查任务清单并就地规范路径；返回问题列表，空表示可用。"""
     problems: list[str] = []
     if not plan.tasks:
@@ -166,6 +184,14 @@ def validate_plan(plan: TaskPlan, repo: Path, valid_ids: set[str]) -> list[str]:
             elif gitops.is_ignored(repo, path):
                 problems.append(f"{label}: {path} 被 .gitignore 忽略，提交时会丢失")
         created.update(task.new_files)
+        task.assignee = task.assignee.strip()
+        if task.assignee and team is not None and task.assignee not in team:
+            problems.append(f"{label} 分给了不存在的成员: {task.assignee}")
+        if task.assignee:
+            for path in task.files + task.new_files:
+                reason = patch.risky_path(path)
+                if reason:
+                    problems.append(f"{label}: {path} {reason}，请把这个任务留给本机")
         unknown = [c for c in task.counterexamples if c not in valid_ids]
         if unknown:
             problems.append(f"{label} 引用了不存在或未成立的反例: {', '.join(unknown)}")
@@ -178,7 +204,7 @@ def validate_plan(plan: TaskPlan, repo: Path, valid_ids: set[str]) -> list[str]:
     return problems
 
 
-def _split_prompt(data: dict[str, Any]) -> str:
+def _split_prompt(data: dict[str, Any], team: dict[str, Any]) -> str:
     latest: dict[str, Speech] = {}
     for item in data["history"]:
         if isinstance(item, Speech):
@@ -204,8 +230,30 @@ def _split_prompt(data: dict[str, Any]) -> str:
             "# 已知最大弱点", judgment.biggest_weakness or "（无）", "",
             "# 各角色最终意见（与决策冲突时以决策为准）", speeches or "（无）", "",
             "# 成立的反例", ces or "（无）",
+            *(["", "# 可以分派的成员", describe_team(team)] if team else []),
         ]
     )
+
+
+def describe_team(team: dict[str, Any]) -> str:
+    return "\n".join(
+        f"- {name}：" + (
+            f"在自己电脑上有仓库，能跑测试（{agent['note']}）" if "task" in agent["kinds"]
+            else "只能看到发去的文件，不能跑测试"
+        )
+        for name, agent in team.items()
+    )
+
+
+def usable_team(team: dict[str, Any], repo: Path, remote: str) -> dict[str, Any]:
+    """能替这个仓库写代码的成员。工位要登记了同一个远端仓库才算。"""
+    mine = ""
+    if remote:
+        mine = remote_id(gitops.repo_root(repo)[0], remote)
+    return {
+        name: agent for name, agent in team.items()
+        if "code" in agent["kinds"] or ("task" in agent["kinds"] and mine and agent["repo"] == mine)
+    }
 
 
 async def split_session(
@@ -216,6 +264,8 @@ async def split_session(
     checks: list[str],
     setup: list[str],
     usage: Usage,
+    team: dict[str, Any] | None = None,
+    remote: str = "",
 ) -> Path:
     """让模型拆任务，程序校验后写出 tasks.json / tasks.md。"""
     if (session / EXEC_STATE_FILE).is_file():
@@ -229,13 +279,14 @@ async def split_session(
 
     spec = models[roles["splitter"]]
     valid_ids = {c["id"] for c in data["counterexamples"]}
-    base_prompt = _split_prompt(data)
+    team = usable_team(team or {}, repo, remote)
+    base_prompt = _split_prompt(data, team)
     prompt, plan, problems = base_prompt, TaskPlan(), []
     for attempt in range(2):
         console.print(f"  拆任务（{spec.alias}，第 {attempt + 1} 次）")
         usage.add(SYSTEM["splitter"], prompt)
         plan = await complete_json(spec, SYSTEM["splitter"], prompt, TaskPlan, cwd=repo)
-        problems = validate_plan(plan, repo, valid_ids)
+        problems = validate_plan(plan, repo, valid_ids, team)
         if not problems:
             break
         for problem in problems:
@@ -253,6 +304,7 @@ async def split_session(
         "repo": str(repo),
         "setup": setup,
         "checks": checks,
+        "remote": remote if any("task" in a["kinds"] for a in team.values()) else "",
         "questions": [{"q": q, "a": ""} for q in data["judgment"].open_questions],
         "tasks": [t.model_dump() for t in plan.tasks],
         "skipped_counterexamples": [s.model_dump() for s in plan.skipped_counterexamples],
@@ -278,6 +330,8 @@ def write_tasks_md(session: Path, payload: dict[str, Any]) -> None:
         code_list(payload["setup"]),
         "## 检查命令",
         code_list(payload["checks"]),
+        *(["## 会推送到", f"远端 `{payload['remote']}` 的 `aidiscuss/` 分支。能读这个远端的人都看得到。"]
+          if payload.get("remote") else []),
         "## 需要你回答",
         "\n".join(
             f"{n}. {item['q']}" + (f"\n   - 回答：{item['a']}" if item["a"] else "")
@@ -288,7 +342,7 @@ def write_tasks_md(session: Path, payload: dict[str, Any]) -> None:
     ]
     for raw in payload["tasks"]:
         task = Task(**raw)
-        extra = ""
+        extra = f"\n\n由谁做：{task.assignee or '本机'}"
         if task.depends_on:
             extra += f"\n\n依赖：{', '.join(task.depends_on)}"
         if task.counterexamples:
@@ -316,8 +370,14 @@ def call_range(count: int) -> tuple[int, int]:
     return 2 * count + final, 2 * (MAX_REWORK + 1) * count + final
 
 
-def approve_session(session: Path, *, ask: Callable[[str], str]) -> bool:
-    """逐个回答未决问题，再确认。ask 负责取得用户输入。"""
+def approve_session(session: Path, *, ask: Callable[[str], str] | None) -> bool:
+    """逐个回答未决问题，再确认。ask 负责取得用户输入；None 表示用户预先设了自动确认。"""
+    if ask is None:
+        if not settings.enabled("approve"):
+            raise ExecuteError("没有打开自动确认")
+        by, ask = "无人值守设置", lambda text: "yes" if "输入 yes" in text else ""
+    else:
+        by = "终端输入"
     path = session / TASKS_FILE
     if not path.is_file():
         raise ExecuteError(f"没有 {TASKS_FILE}，请先运行 split")
@@ -350,10 +410,28 @@ def approve_session(session: Path, *, ask: Callable[[str], str]) -> bool:
         {
             "tasks_sha256": _sha256(path),
             "base": gitops.head(repo),
+            "by": by,
             "at": datetime.now().isoformat(timespec="seconds"),
         },
     )
     return True
+
+
+def assign_all(session: Path, name: str) -> None:
+    """把整份清单交给同一个成员。清单变了，要重新确认。"""
+    path = session / TASKS_FILE
+    if not path.is_file():
+        raise ExecuteError(f"没有 {TASKS_FILE}，请先运行 split")
+    payload = _read_json(path)
+    if all(t.get("assignee") == name for t in payload["tasks"]):
+        return
+    if (session / EXEC_STATE_FILE).is_file():
+        raise ExecuteError("已经开始执行，不能再换人")
+    for task in payload["tasks"]:
+        task["assignee"] = name
+    _write_json(path, payload)
+    write_tasks_md(session, payload)
+    raise ExecuteError(f"已把全部任务改为由 {name} 完成，请重新运行 approve 确认，再运行 execute")
 
 
 # ---------------------------------------------------------------- 执行
@@ -419,11 +497,21 @@ def run_commands(commands: list[str], cwd: Path, repo: Path) -> tuple[bool, str]
     return True, "\n\n".join(logs) or "（没有配置检查命令）"
 
 
-def _worktree_location(root: Path, session: Path) -> tuple[Path, str]:
-    """决定 worktree 目录和分支名，避开已存在的。"""
+def _overlap(first: set[str], second: set[str]) -> bool:
+    """两组路径会不会互相影响：同一个文件，或者一个要建文件、另一个把它当目录。"""
+    return any(
+        a == b or a.startswith(b + "/") or b.startswith(a + "/")
+        for a in (x.lower() for x in first) for b in (x.lower() for x in second)
+    )
+
+
+def _worktree_location(root: Path, session: Path, *, shared: bool = False) -> tuple[Path, str]:
+    """决定 worktree 目录和分支名，避开已存在的。要推送的加随机后缀，免得和别人的重名。"""
     match = re.match(r"\d{8}-\d{6}", session.name)
     slug = match.group(0) if match else re.sub(r"[^A-Za-z0-9]+", "-", session.name).strip("-")
     slug = slug[:32] or "session"
+    if shared:
+        slug += "-" + secrets.token_hex(2)
     configured = os.environ.get("AIDISCUSS_WORKTREE_ROOT", "").strip()
     base = Path(configured).expanduser() if configured else root.parent / ".aidiscuss-wt"
     suffix = 1
@@ -442,8 +530,18 @@ class Executor:
         models: dict[str, ModelSpec],
         roles: dict[str, str],
         usage: Usage,
+        team: dict[str, Any] | None = None,
+        client: RoomClient | None = None,
+        confirm: Callable[[str, str], bool] | None = None,
+        options: dict[str, bool] | None = None,
     ) -> None:
         self.session = session
+        self.options = settings.load() if options is None else options
+        self.team = team or {}
+        self.client = client
+        self.confirm = confirm  # 让人看完改动后决定能不能运行；None 表示现在没有人
+        self.lock = asyncio.Lock()       # 隔离目录一次只给一个任务用
+        self.push_lock = asyncio.Lock()
         self.coder = models[roles["coder"]]
         self.reviewer = models[roles["reviewer"]]
         self.usage = usage
@@ -457,6 +555,7 @@ class Executor:
         self.counterexamples = {c["id"]: c for c in data["counterexamples"]}
         self.state: dict[str, Any] = {}
         self.repo_changed = False
+        self.shared = any(t.assignee for t in self.tasks)  # 有任务分给别人
         (session / LOG_DIR).mkdir(exist_ok=True)
 
     # ---- 状态 ----
@@ -505,7 +604,7 @@ class Executor:
                 "这些要改的文件有未提交的改动，隔离目录看不到它们，请先提交或存起来：\n- "
                 + "\n- ".join(dirty)
             )
-        worktree, branch = _worktree_location(self.root, self.session)
+        worktree, branch = _worktree_location(self.root, self.session, shared=self.shared)
         if worktree.resolve().is_relative_to(Path(tempfile.gettempdir()).resolve()):
             console.print(
                 "  [yellow]隔离目录在系统临时目录里，部分 CLI 对临时目录不限制写入[/yellow]"
@@ -533,6 +632,7 @@ class Executor:
         if not self.worktree.is_dir():
             raise ExecuteError(f"隔离目录不见了: {self.worktree}")
         self.check_branch()
+        self.adopt_commit()
         if gitops.head(self.worktree) != self.state["head"]:
             raise ExecuteError(
                 f"分支 {self.state['branch']} 上有不是由 execute 产生的提交，"
@@ -546,8 +646,26 @@ class Executor:
             patch = gitops.staged_diff(self.worktree, binary=True)
             self.log(f"leftover-{stamp}.patch", patch)
             console.print(f"  上次没提交的改动已备份为 {LOG_DIR}/leftover-{stamp}.patch")
+            if self.shared:
+                holder = next((t for t in self.tasks if t.id == self.state.get("holder")), None)
+                if holder and self.local(holder):
+                    self.stash(holder)
+                gitops.discard(self.worktree, gitops.changed_files(self.worktree))
         self.state["status"] = "running"
         self.save()
+
+    def adopt_commit(self) -> None:
+        """上次刚提交完、还没记下来就断了：认出是自己的提交，接着用。"""
+        name = self.state.get("committing")
+        head = gitops.head(self.worktree)
+        if not name or head == self.state["head"]:
+            return
+        parent = gitops.git(self.worktree, "rev-parse", "HEAD^", check=False).strip()
+        if parent == self.state["head"]:
+            info = self.state["tasks"][name]
+            info.update(status="done", commit=head, problems=[])
+            info.pop("ready", None)
+            self.state.update(head=head, committing="")
 
     def check_branch(self) -> None:
         if gitops.current_branch(self.worktree) != self.state["branch"]:
@@ -612,6 +730,8 @@ class Executor:
                 "\n\n# 返工\n你上一次的改动还在当前目录里，请在它的基础上修正这些问题：\n"
                 + "\n".join(f"- {item}" for item in feedback)
             )
+        if not self.coder.can_write:
+            raise ExecuteError(f"{self.coder.alias} 不能直接在目录里写代码")
         self.usage.add(SYSTEM["coder"], prompt)
         return await complete(
             self.coder, SYSTEM["coder"], prompt, cwd=self.workdir, write=True
@@ -631,7 +751,7 @@ class Executor:
             text = _decode(path.read_bytes())
             numbered = "\n".join(f"{i}: {t}" for i, t in enumerate(text.splitlines(), 1))
             if "\0" in text or len(numbered) > room:
-                parts.append(f"## {name[len(self.prefix):]}\n（太大或不是文本，没有附上）")
+                parts.append(f"## {name[len(self.prefix):]}\n{OMITTED}")
                 continue
             room -= len(numbered)
             parts.append(f"## {name[len(self.prefix):]}\n{numbered}")
@@ -641,6 +761,7 @@ class Executor:
         self, scope: str, diff: str, checks: str, ce_ids: list[str]
     ) -> tuple[ReviewReport, list[str]]:
         """返回 (验收报告, 必须修正的问题)。没有有效依据的问题降为参考。"""
+        partial = len(diff) > DIFF_LIMIT and self.reviewer.is_remote
         if len(diff) > DIFF_LIMIT:
             diff = diff[:DIFF_LIMIT] + "\n…（diff 过长已截断，请直接阅读当前目录里的文件）"
         prompt = "\n".join(
@@ -653,7 +774,9 @@ class Executor:
             ]
         )
         if self.reviewer.is_remote:
-            prompt += "\n\n" + self.changed_file_text()
+            files = self.changed_file_text()
+            partial = partial or OMITTED in files
+            prompt += "\n\n" + files
         self.usage.add(SYSTEM["reviewer"], prompt)
         step = progress.current.begin("验收", self.reviewer.alias)
         report = await complete_json(
@@ -662,7 +785,8 @@ class Executor:
         blocking: list[str] = []
         for issue in report.issues:
             issue.evidence = validate_evidence(self.workdir, issue.evidence)
-            if issue.severity == "blocking" and not issue.evidence:
+            # 材料没给全时，引用不到位置不是验收者的错
+            if issue.severity == "blocking" and not issue.evidence and not partial:
                 issue.severity = "minor"
                 issue.text += "（没有给出有效的代码位置，降为参考）"
             if issue.severity == "blocking":
@@ -717,6 +841,8 @@ class Executor:
         if outside:
             return [f"改了不允许改的文件，请恢复原样: {', '.join(outside)}"]
 
+        if not self.local(task):
+            self.show_code(task)
         step = progress.current.begin("运行检查命令")
         ok, checks = await run_blocking(
             run_commands, self.payload["checks"], self.workdir, self.repo
@@ -742,17 +868,35 @@ class Executor:
         info["review"] = report.model_dump()
         if blocking:
             return blocking
+        self.state["committing"] = task.id
+        self.save()
         try:
             info["commit"] = gitops.commit(self.worktree, f"{task.id} {task.title}".strip())
         except GitError as exc:
             return [f"提交没有成功，可能是仓库的提交钩子拦下的：{exc}"]
-        self.state["head"] = info["commit"]
+        self.state.update(head=info["commit"], committing="")
         return []
 
     async def run_task(self, task: Task) -> bool:
         info = self.state["tasks"][task.id]
-        console.rule(f"[bold cyan]{task.id} {task.title}")
+        who = self.assignee(task)
+        console.rule(f"[bold cyan]{task.id} {task.title}" + (f"（{who}）" if who else ""))
         progress.current.stage(f"{task.id} {task.title}")
+        if not self.local(task) or not self.coder.can_write:
+            done = await self.run_delivered(task)
+            if done is not None:
+                return done
+        async with self.lock:
+            self.state["holder"] = task.id
+            self.restore(task)
+            done = await self.run_local(task)
+            if not done and self.shared:  # 隔离目录要让给别的任务
+                self.stash(task)
+                gitops.discard(self.worktree, self.changed(task))
+            return done
+
+    async def run_local(self, task: Task) -> bool:
+        info = self.state["tasks"][task.id]
         previous = info["status"]
         continuing = previous != "pending" and bool(self.changed(task))
         problems: list[str] = []
@@ -777,6 +921,296 @@ class Executor:
             for problem in problems:
                 console.print("  - " + problem.splitlines()[0][:200], style="yellow", markup=False)
         return self.finish(task, problems)
+
+    # ---- 别人做的任务（以及只会输出文件的本机模型） ----
+
+    def assignee(self, task: Task) -> str:
+        return self.state["tasks"][task.id].get("assignee", task.assignee)
+
+    def local(self, task: Task) -> bool:
+        return not self.assignee(task)
+
+    def _changes_file(self, task: Task) -> Path:
+        return self.session / LOG_DIR / f"{task.id}.changes.json"
+
+    def load_changes(self, task: Task) -> Changes:
+        path = self._changes_file(task)
+        return patch.load(_read_json(path)) if path.is_file() else {}
+
+    def stash(self, task: Task) -> None:
+        """把隔离目录里这个任务的改动存起来，下次接着用。"""
+        found: Changes = {}
+        for name in self.changed(task) & self.allowed(task):
+            path = self.worktree / name
+            found[name] = path.read_bytes() if path.is_file() else None
+        _write_json(self._changes_file(task), patch.dump(found))
+
+    def restore(self, task: Task) -> None:
+        if self.shared and not self.changed(task):
+            patch.apply(self.load_changes(task), self.worktree)
+
+    def show_code(self, task: Task) -> None:
+        """检查命令会在这台电脑上执行别人写的代码，先让人看过，或由用户预先设为自动。"""
+        info = self.state["tasks"][task.id]
+        gitops.stage(self.worktree, self.changed(task))
+        diff = gitops.staged_diff(self.worktree)
+        digest = hashlib.sha256(diff.encode()).hexdigest()
+        name = f"{task.id}.review-me.diff"
+        self.log(name, diff)
+        approvals = self.session / CODE_APPROVALS
+        if info.get("approved") == digest or self.options.get("remote_code"):
+            return
+        if approvals.is_file() and _read_json(approvals).get(task.id) == digest:
+            info["approved"] = digest
+            return
+        info["pending"] = {"sha256": digest, "file": name}
+        if self.confirm is None:
+            raise NeedsHuman
+        title = f"{task.id} {task.title}，由 {self.assignee(task)} 完成"
+        if not self.confirm(title, diff):
+            raise PatchError("发起者看过改动后不同意运行")
+        info["approved"] = digest
+
+    async def run_delivered(self, task: Task) -> bool | None:
+        """改动由别处交来：取得 -> 写入隔离目录 -> 检查和验收。返回 None 表示改由本机写代码。"""
+        info = self.state["tasks"][task.id]
+        problems: list[str] = list(info.get("problems") or [])
+        ready = info.get("ready", False)
+        if info["status"] == "blocked":
+            info["rounds"] = 0
+        info["status"] = "running"
+        self.save()
+        while True:
+            if not ready:
+                if info.get("rounds", 0) > MAX_REWORK:
+                    return self.give_up(task, problems)
+                info["rounds"] = info.get("rounds", 0) + 1
+                info["attempts"] += 1
+                step = progress.current.begin(
+                    f"写代码（第 {info['attempts']} 次）", self.assignee(task) or self.coder.alias)
+                try:
+                    changes, summary = await self.obtain(task, problems)
+                except (LLMError, PatchError, GitError, RoomError) as exc:
+                    progress.current.end(step, ok=False, note=str(exc))
+                    info.pop("job", None)
+                    problems = [str(exc)]
+                    if isinstance(exc, PatchError):
+                        continue
+                    return self.give_up(task, problems)
+                progress.current.end(step, note=summary)
+                info["summary"] = summary.strip()[-1500:]
+                _write_json(self._changes_file(task), patch.dump(changes))
+            info["ready"] = True
+            info.pop("job", None)
+            self.save()
+            async with self.lock:
+                self.state["holder"] = task.id
+                self.save()
+                try:
+                    problems = await self.land(task)
+                except NeedsHuman:
+                    info["status"] = "waiting"  # ready 保留，下次直接从这里继续
+                    self.save()
+                    console.print(f"  [yellow]{task.id} 等你看过改动[/yellow]")
+                    return False
+                finally:
+                    if gitops.head(self.worktree) == self.state["head"]:
+                        gitops.discard(self.worktree, gitops.changed_files(self.worktree)
+                                       - set(self.state["noise"]))
+            ready = False
+            info.pop("ready", None)
+            if not problems:
+                return self.finish(task, [])
+            info["problems"] = problems
+            self.save()
+            for problem in problems:
+                console.print("  - " + problem.splitlines()[0][:200], style="yellow", markup=False)
+
+    async def land(self, task: Task) -> list[str]:
+        """把取得的改动写进隔离目录，走和本机一样的检查。"""
+        changes = self.load_changes(task)
+        try:
+            patch.check(changes, self.allowed(task), self.worktree, hooks_dir(self.worktree))
+            patch.apply(changes, self.worktree)
+            return await self.evaluate(task, str(self.state["tasks"][task.id]["attempts"]))
+        except PatchError as exc:
+            return [str(exc)]
+
+    def give_up(self, task: Task, problems: list[str]) -> bool | None:
+        """对方做不了：按设置改由本机接着做，否则停下等人。"""
+        info = self.state["tasks"][task.id]
+        if self.assignee(task) and self.options.get("fallback_local") and self.coder.ready:
+            who = info.get("assignee", task.assignee)
+            info.setdefault("notes", []).append(f"{who} 没能完成，改由本机完成：{problems[0][:200]}")
+            info.update(assignee="", rounds=0)
+            self._changes_file(task).unlink(missing_ok=True)
+            self.save()
+            console.print(f"  [yellow]{task.id} 改由本机完成[/yellow]")
+            return None if self.coder.can_write else self.finish(task, problems)
+        return self.finish(task, problems)
+
+    async def obtain(self, task: Task, feedback: list[str]) -> tuple[Changes, str]:
+        who = self.assignee(task)
+        agent = self.team.get(who)
+        if who and agent is None:
+            raise LLMError(f"{who} 不在线，或没有共享")
+        if agent and "task" in agent["kinds"]:
+            return await self.obtain_from_workspace(task, who, agent, feedback)
+        return await self.obtain_files(task, who, agent, feedback)
+
+    async def obtain_files(
+        self, task: Task, who: str, agent: dict[str, Any] | None, feedback: list[str]
+    ) -> tuple[Changes, str]:
+        """对方只看得到发去的文件，回传改好的完整文件。"""
+        previous = self.load_changes(task)
+        parts = [self.background(), "", "# 你的任务", render_task(task), "",
+                 "# 必须防住的反例", self.ce_text(task.counterexamples), "", "# 文件现在的内容"]
+        size = 0
+        for path in task.files + task.new_files:
+            name = self.prefix + path
+            if name in previous:
+                data = previous[name]
+            else:
+                try:
+                    data = gitops.git_bytes(self.worktree, "cat-file", "blob", f"HEAD:{name}")
+                except GitError:
+                    data = None
+            if data is None:
+                parts.append(f"## {path}\n（现在不存在）")
+                continue
+            text = data.decode("utf-8", "replace")
+            size += len(text)
+            # 不是 UTF-8 的文件回传后编码会变
+            if "\0" in text or "\ufffd" in text or size > REMOTE_FILES_LIMIT:
+                raise LLMError("任务涉及的文件太大，或不是 UTF-8 文本，不能用回传文件的方式做")
+            parts.append(f"## {path}\n<file>\n{text}\n</file>")
+        if feedback:
+            parts.append("# 返工\n上面已经包含你上一次的改动，请修正这些问题：\n"
+                         + "\n".join(f"- {f}" for f in feedback))
+        prompt, system = "\n".join(parts), SYSTEM["patcher"]
+        self.usage.add(system, prompt)
+        if agent is None:
+            result = await complete_json(self.coder, system, prompt, CodePatch, cwd=self.workdir)
+        else:
+            text = await self.send(task, who, agent, "code", system, prompt)
+            try:
+                result = CodePatch.model_validate(extract_json(text))
+            except (ValueError, LLMError) as exc:
+                raise PatchError("回复不是要求的 JSON 格式") from exc
+        # 不合格的不并进来，否则之后每一轮都带着它
+        fresh = {self.prefix + p: d for p, d in patch.to_changes(result).items()}
+        patch.check({p: d for p, d in fresh.items() if d is not None or p not in previous},
+                    self.allowed(task), self.worktree, hooks_dir(self.worktree))
+        merged = dict(previous)
+        for name, data in fresh.items():
+            exists = bool(gitops.git(self.worktree, "ls-tree", "HEAD", "--", name).strip())
+            if data is None and not exists:
+                merged.pop(name, None)
+            else:
+                merged[name] = data
+        return merged, result.summary
+
+    async def send(
+        self, task: Task, who: str, agent: dict[str, Any], kind: str, system: str, text: str
+    ) -> str:
+        """请求编号先存盘再发，中断后用同一编号取结果，不让对方多跑一次。"""
+        assert self.client
+        info = self.state["tasks"][task.id]
+        info["job"] = info.get("job") or secrets.token_hex(8)
+        self.save()
+        return await request(self.client, who, (agent["member"], agent["alias"]), kind, system, text,
+                             role="写代码", job=info["job"], title=f"{task.id} {task.title}")
+
+    async def obtain_from_workspace(
+        self, task: Task, who: str, agent: dict[str, Any], feedback: list[str]
+    ) -> tuple[Changes, str]:
+        """对方在自己电脑上完成并推送分支，这里取回来。"""
+        info, remote = self.state["tasks"][task.id], self.payload.get("remote", "")
+        if not remote:
+            raise LLMError("拆任务时没有指定共用的 git 远端")
+        order = info.get("order")
+        if not info.get("job"):  # 有编号说明上次派出去还没取到结果，沿用原来的内容
+            async with self.push_lock:
+                base = self.state["head"]
+                await run_blocking(gitops.git, self.root, "push", "--quiet", remote,
+                                   f"{base}:refs/heads/{self.state['branch']}")
+            again = bool(order and info.get("delivered") and feedback)
+            order = TaskOrder(
+                task=task, background=self.background(),
+                counterexamples=self.ce_text(task.counterexamples), feedback=feedback,
+                base=order["base"] if again else base, base_branch=self.state["branch"],
+                branch=order["branch"] if again
+                else f"{self.state['branch']}-{task.id}-{secrets.token_hex(2)}",
+                previous=info["delivered"] if again else "",
+            ).model_dump()
+            info["order"] = order
+            info.pop("delivered", None)
+            report = None
+        else:
+            report = await run_blocking(self.pushed_already, order, remote)
+        if report is None:
+            text = TaskOrder(**order).model_dump_json()
+            self.usage.add("", text)
+            reply = await self.send(task, who, agent, "task", "", text)
+            try:
+                report = TaskReport.model_validate_json(reply)
+            except ValueError as exc:
+                raise LLMError(f"{who} 的回复格式不对") from exc
+        if not re.fullmatch(r"[0-9a-f]{40,64}", report.commit):
+            raise LLMError(f"{who} 交回的提交号不对")
+        ref = f"refs/remotes/{remote}/{order['branch']}"
+        await run_blocking(gitops.git, self.root, "fetch", "--quiet", remote,
+                           f"+refs/heads/{order['branch']}:{ref}")
+        if gitops.git(self.root, "rev-parse", ref).strip() != report.commit:
+            raise LLMError(f"{who} 推送的分支和交回的提交号对不上")
+        changes = gitops.remote_changes(self.root, order["base"], report.commit)
+        info["delivered"] = report.commit
+        for name in changes:  # 派出之后这里又变过的文件，直接覆盖会弄丢别人的改动
+            if gitops.git(self.root, "diff", "--name-only", order["base"], self.state["head"],
+                          "--", name).strip():
+                raise LLMError(f"{name} 在派出之后被别的任务改过")
+        return changes, report.summary + f"\n\n对方的检查输出：\n{report.checks[-800:]}"
+
+    def pushed_already(self, order: dict[str, Any], remote: str) -> TaskReport | None:
+        """上次中断时对方可能已经推送了，直接用，不再让对方跑一遍。"""
+        line = gitops.git(self.root, "ls-remote", remote, f"refs/heads/{order['branch']}", check=False)
+        commit = line.split("\t")[0].strip()
+        if not commit or commit in (order["base"], order["previous"]):
+            return None
+        return TaskReport(commit=commit, summary="（上次中断前已经推送）")
+
+    # ---- 安排顺序 ----
+
+    async def run_tasks(self) -> None:
+        """依赖做完、文件不重叠的任务同时进行。全部由本机做时，仍然一个接一个，失败就停。"""
+        running: dict[str, asyncio.Task[bool]] = {}
+        tried: set[str] = set()
+        stopped = False
+        by_id = {task.id: task for task in self.tasks}
+        try:
+            while True:
+                for task in self.tasks:
+                    if task.id in tried or self.state["tasks"][task.id]["status"] == "done":
+                        continue
+                    if any(self.state["tasks"][d]["status"] != "done" for d in task.depends_on):
+                        continue
+                    if any(_overlap(self.allowed(task), self.allowed(by_id[n])) for n in running):
+                        continue
+                    if not self.shared and (running or stopped):
+                        break
+                    tried.add(task.id)
+                    running[task.id] = asyncio.create_task(self.run_task(task))
+                if not running:
+                    return
+                await asyncio.wait(running.values(), return_when=asyncio.FIRST_COMPLETED)
+                for name in [n for n, job in running.items() if job.done()]:
+                    if not running.pop(name).result():
+                        stopped = True
+        except BaseException:
+            for job in running.values():
+                job.cancel()
+            await asyncio.gather(*running.values(), return_exceptions=True)
+            raise
 
     def finish(self, task: Task, problems: list[str]) -> bool:
         done = not problems
@@ -823,16 +1257,13 @@ class Executor:
         before = gitops.fingerprint(self.root)
         try:
             await self.prepare()
-            finished = True
-            for task in self.tasks:
-                if self.state["tasks"][task.id]["status"] == "done":
-                    continue
-                if not await self.run_task(task):
-                    finished = False
-                    break
-            if finished:
+            await self.run_tasks()
+            infos = self.state["tasks"].values()
+            if all(info["status"] == "done" for info in infos):
                 clean = await self.final_review()
                 self.state["status"] = "done" if clean else "attention"
+            elif any(info["status"] == "waiting" for info in infos):
+                self.state["status"] = "waiting"
             else:
                 self.state["status"] = "blocked"
         except BaseException:
@@ -854,9 +1285,11 @@ class Executor:
             "done": "全部完成，可以由你检查后合并",
             "attention": "任务都完成了，但总验收提出了问题，合并前请先看",
             "blocked": "有任务返工后仍没通过，已停下，需要你处理",
+            "waiting": "有别人写的代码等你看过才能运行，见下面的说明",
             "interrupted": "中途停止，重新运行 execute 可以继续",
         }
-        names = {"pending": "未开始", "running": "未完成", "done": "通过", "blocked": "需要人处理"}
+        names = {"pending": "未开始", "running": "未完成", "done": "通过", "blocked": "需要人处理",
+                 "waiting": "等你看改动"}
         state = self.state
         parts = [
             f"# 执行结果：{self.payload['title']}",
@@ -867,6 +1300,7 @@ class Executor:
                     f"- 隔离目录：`{state['worktree']}`",
                     f"- 分支：`{state['branch']}`，从 `{state['base'][:10]}` 开始",
                     f"- 写代码：{self.coder.alias}；验收：{self.reviewer.alias}"
+                    + ("；部分任务由联机成员完成" if self.shared else "")
                     + ("（同一厂家，验收参考价值有限）"
                        if self.coder.family == self.reviewer.family else ""),
                     f"- 本次运行的模型调用：{self.usage.summary()}",
@@ -881,7 +1315,11 @@ class Executor:
         for task in self.tasks:
             info = state["tasks"][task.id]
             lines = [f"### {task.id} {task.title}：{names[info['status']]}", ""]
+            lines.append(f"- 由谁做：{info.get('assignee', task.assignee) or '本机'}")
+            lines += [f"- {note}" for note in info.get("notes", [])]
             lines.append(f"- 实现次数：{info['attempts']}")
+            if info["status"] == "waiting":
+                lines.append(f"- 等你看的改动：`{self.session / LOG_DIR / info['pending']['file']}`")
             if info.get("checks"):
                 lines.append(f"- 检查命令：{info['checks']}")
             if info.get("commit"):
@@ -918,7 +1356,11 @@ class Executor:
             stat = "（读取失败）"
         root, tree, branch = self.root, state["worktree"], state["branch"]
         steps: list[str] = []
-        if state["status"] == "blocked":
+        if state["status"] == "waiting":
+            steps.append("在终端里重新运行 execute，会显示改动并问你能不能运行；也可以在界面里看完点同意。")
+        if state["status"] == "blocked" and self.shared:
+            steps.append(f"没通过的改动存在 `{self.session / LOG_DIR}` 里。重新运行 execute 会接着做。")
+        elif state["status"] == "blocked":
             steps.append(
                 "没通过的改动还留在隔离目录里，没有提交。查看：\n\n"
                 f"```\ngit -C \"{tree}\" diff HEAD\n```\n\n"
@@ -952,21 +1394,28 @@ async def execute_session(
     roles: dict[str, str],
     usage: Usage,
     allow_same_family: bool = False,
+    team: dict[str, Any] | None = None,
+    client: RoomClient | None = None,
+    confirm: Callable[[str, str], bool] | None = None,
+    options: dict[str, bool] | None = None,
 ) -> str:
-    """执行已确认的任务清单，返回 done / attention / blocked。"""
+    """执行已确认的任务清单，返回 done / attention / blocked / waiting。"""
     if not (session / TASKS_FILE).is_file():
         raise ExecuteError(f"没有 {TASKS_FILE}，请先运行 split")
     coder, reviewer = models[roles["coder"]], models[roles["reviewer"]]
-    if not coder.can_write:
-        raise ExecuteError(f"{coder.alias} 不能用来写代码，请改 ROLE_CODER 或运行 setup")
-    if coder.family == reviewer.family and not allow_same_family:
+    assigned = {t.get("assignee", "") for t in _read_json(session / TASKS_FILE)["tasks"]}
+    writers = {coder.alias: coder.family} if "" in assigned else {}
+    writers.update({a: (team or {})[a]["family"] for a in assigned if a in (team or {})})
+    same = [name for name, family in writers.items() if family == reviewer.family]
+    if same and not allow_same_family:
         raise ExecuteError(
-            f"写代码的 {coder.alias} 和验收的 {reviewer.alias} 是同一厂家，容易一起漏掉问题。\n"
+            f"写代码的 {'、'.join(same)} 和验收的 {reviewer.alias} 是同一厂家，容易一起漏掉问题。\n"
             "请改 ROLE_REVIEWER；如果你只有一家可用，加 --allow-same-family 继续"
         )
     with _session_lock(session):
         try:
-            status = await Executor(session, models, roles, usage).run()
+            executor = Executor(session, models, roles, usage, team, client, confirm, options)
+            status = await executor.run()
         except BaseException as exc:
             progress.current.finish("failed", str(exc) or "已停止")
             raise

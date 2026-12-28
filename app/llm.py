@@ -292,11 +292,12 @@ async def _post(
     *,
     headers: dict[str, str],
     body: dict[str, Any],
+    timeout: float = 240.0,
 ) -> dict[str, Any]:
     last: Exception | None = None
     for attempt in range(3):
         try:
-            resp = await client.post(url, headers=headers, json=body, timeout=240.0)
+            resp = await client.post(url, headers=headers, json=body, timeout=timeout)
             if resp.status_code >= 400:
                 raise LLMError(f"HTTP {resp.status_code}: {resp.text[:400]}")
             return resp.json()
@@ -381,7 +382,41 @@ async def _call_gemini(
     return "".join(part.get("text", "") for part in parts)
 
 
+async def _call_ollama(
+    client: httpx.AsyncClient, spec: ModelSpec, system: str, user: str, max_tokens: int
+) -> str:
+    # 用原生接口：兼容接口不能指定上下文长度，超出时会不声不响地丢掉开头
+    body = {
+        "model": spec.model,
+        "stream": False,
+        "format": "json",
+        "options": {
+            "temperature": spec.temperature,
+            "num_ctx": spec.context_tokens,
+            "num_predict": max_tokens,
+        },
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ],
+    }
+    data = await _post(client, spec.base_url, headers={}, body=body, timeout=1100.0)
+    return (data.get("message") or {}).get("content") or ""
+
+
+def _check_context(spec: ModelSpec, text: str, max_tokens: int) -> None:
+    """粗略估算：中文约 1 字 1 token，其他约 4 字符 1 token。宁可报错，也不让材料被截断。"""
+    wide = sum(ord(ch) > 0x2E80 for ch in text)
+    needed = wide + (len(text) - wide) // 3 + max_tokens
+    if needed > spec.context_tokens:
+        raise LLMError(
+            f"材料约 {needed:,} token，超过 {spec.model} 的上下文 {spec.context_tokens:,}。"
+            "请调大 LOCAL_CONTEXT（更占显存），或调小 --context-budget"
+        )
+
+
 _API_DISPATCH = {
+    "ollama": _call_ollama,
     "anthropic": _call_anthropic,
     "openai_compat": _call_openai_compat,
     "gemini": _call_gemini,
@@ -430,15 +465,20 @@ async def complete(
     if write:
         raise LLMError(f"模型 {spec.alias} 走的是 api，不能用来写代码")
 
-    if not spec.api_key:
+    if not spec.ready:
         raise LLMError(
             f"缺少 API Key: 请设置环境变量 {spec.api_key_env}（模型 {spec.alias}）"
         )
     handler = _API_DISPATCH.get(spec.provider)
     if handler is None:
         raise LLMError(f"未知 provider: {spec.provider}")
-    async with httpx.AsyncClient() as client:
-        return await handler(client, spec, system, user, max_tokens or spec.max_tokens)
+    limit = max_tokens or spec.max_tokens
+    local = bool(spec.context_tokens)
+    if local:
+        _check_context(spec, system + user, limit)
+    # 本地地址不走系统代理
+    async with httpx.AsyncClient(trust_env=not local) as client:
+        return await handler(client, spec, system, user, limit)
 
 
 async def complete_json(

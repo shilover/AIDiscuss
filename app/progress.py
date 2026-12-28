@@ -5,6 +5,7 @@ import json
 import os
 import threading
 import time
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,9 @@ from .config import runtime_dir
 PROGRESS_FILE = "progress.json"
 BEAT = 5.0
 STALE_AFTER = 20.0  # 这么久没更新，说明进程已经不在了
+
+
+_stage: ContextVar[dict[str, Any] | None] = ContextVar("stage", default=None)
 
 
 class Progress:
@@ -45,8 +49,10 @@ class Progress:
             pass
 
     def stage(self, name: str) -> None:
+        stage = {"name": name[:40], "steps": []}
+        _stage.set(stage)
         with self.lock:
-            self.data["stages"].append({"name": name[:40], "steps": []})
+            self.data["stages"].append(stage)
             self._save()
 
     def begin(self, name: str, agent: str = "") -> dict[str, Any]:
@@ -56,7 +62,9 @@ class Progress:
         with self.lock:
             if not self.data["stages"]:
                 self.data["stages"].append({"name": "", "steps": []})
-            self.data["stages"][-1]["steps"].append(step)
+            # 几个任务同时进行时，各自记到自己的阶段里
+            mine = next((s for s in self.data["stages"] if s is _stage.get()), None)
+            (mine or self.data["stages"][-1])["steps"].append(step)
             self._save()
         return step
 

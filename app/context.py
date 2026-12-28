@@ -199,8 +199,49 @@ def grep(root: Path, keywords: list[str], max_hits: int = 60) -> list[str]:
     return hits
 
 
-def read_snippet(root: Path, rel_path: str, *, max_lines: int = MAX_SNIPPET_LINES) -> str:
-    """读取文件片段并带行号。"""
+# 常见语言里"定义了什么"的行，用来给长文件列提纲
+_DEFINITION = re.compile(
+    r"^\s*(?:(?:export|default|public|private|protected|internal|static|async|abstract|final|local|pub)\s+)*"
+    r"(?:def|class|function|func|fn|struct|enum|interface|trait|impl|type|namespace|module)\s+\w|^#{1,3}\s|^[A-Z_]{3,}\s*="
+)
+MAX_OUTLINE_LINES = 90
+
+
+def _pick_lines(lines: list[str], max_lines: int, keywords: list[str], start: int) -> list[int]:
+    """长文件挑哪些行：指定了起点就从那里连续取，否则取开头加关键词命中最密的几段。"""
+    if start:
+        return list(range(start - 1, min(len(lines), start - 1 + max_lines)))
+    if len(lines) <= max_lines:
+        return list(range(len(lines)))
+    head = max_lines // 4 if keywords else max_lines
+    chosen = set(range(head))
+    lowered = [k.lower() for k in keywords]
+    block = 20
+    scored = []
+    for begin in range(head, len(lines), block):
+        text = "\n".join(lines[begin : begin + block]).lower()
+        scored.append((-sum(k in text for k in lowered), begin))
+    for score, begin in sorted(scored):
+        if len(chosen) + block > max_lines or not score:
+            break
+        chosen.update(range(begin, min(begin + block, len(lines))))
+    return sorted(chosen)
+
+
+def read_snippet(
+    root: Path,
+    rel_path: str,
+    *,
+    max_lines: int = MAX_SNIPPET_LINES,
+    keywords: list[str] | None = None,
+) -> str:
+    """读取文件片段并带行号。路径可以写成 a.py:200，表示从第 200 行读起。
+
+    长文件附上全文提纲，让模型知道后面还有什么，而不是当作不存在。
+    """
+    rel_path, _, location = rel_path.partition(":")
+    digits = re.match(r"\d+", location)
+    start = int(digits.group(0)) if digits else 0
     target = (root / rel_path).resolve()
     try:
         target.relative_to(root.resolve())
@@ -212,10 +253,28 @@ def read_snippet(root: Path, rel_path: str, *, max_lines: int = MAX_SNIPPET_LINE
         lines = target.read_text(encoding="utf-8-sig", errors="ignore").splitlines()
     except OSError as exc:
         return f"# 读取失败 {rel_path}: {exc}"
-    shown = lines[:max_lines]
-    numbered = "\n".join(f"{i:>5}| {t}" for i, t in enumerate(shown, start=1))
-    if len(lines) > max_lines:
-        numbered += f"\n... (共 {len(lines)} 行，已截断)"
+    chosen = _pick_lines(lines, max_lines, keywords or [], start)
+    out: list[str] = []
+    previous = -1
+    for index in chosen:
+        if index != previous + 1:
+            out.append("      ...")
+        out.append(f"{index + 1:>5}| {lines[index]}")
+        previous = index
+    numbered = "\n".join(out)
+    if len(chosen) < len(lines):
+        shown = set(chosen)
+        outline = [
+            f"{i + 1:>5}| {text.strip()[:110]}"
+            for i, text in enumerate(lines)
+            if i not in shown and _DEFINITION.match(text)
+        ][:MAX_OUTLINE_LINES]
+        numbered += (
+            f"\n... (共 {len(lines)} 行，这里只有一部分。要看其他位置，"
+            f"在 request_context 里写 {rel_path}:起始行号)"
+        )
+        if outline:
+            numbered += "\n没有显示的部分里定义了：\n" + "\n".join(outline)
     return f"--- {rel_path} ---\n{numbered}"
 
 
@@ -223,7 +282,8 @@ def existing_paths(root: Path, rel_paths: list[str], limit: int = 8) -> list[str
     """过滤出真实存在、且在仓库内的文件路径。"""
     good: list[str] = []
     for rel in rel_paths:
-        rel = (rel or "").strip().strip("`").lstrip("./").replace("\\", "/")
+        rel = re.sub(r"^(\./)+", "", (rel or "").strip().strip("`").replace("\\", "/"))
+        rel, _, location = rel.partition(":")
         if not rel or rel in good:
             continue
         try:
@@ -231,7 +291,10 @@ def existing_paths(root: Path, rel_paths: list[str], limit: int = 8) -> list[str
         except ValueError:
             continue
         if (root / rel).is_file():
-            good.append(rel)
+            digits = re.match(r"\d+", location)
+            entry = f"{rel}:{digits.group(0)}" if digits else rel
+            if entry not in good:
+                good.append(entry)
         if len(good) >= limit:
             break
     return good
@@ -277,7 +340,7 @@ def build_context_pack(
 
     used = sum(len(p) for p in parts)
     for rel in ordered[:16]:
-        snippet = read_snippet(root, rel)
+        snippet = read_snippet(root, rel, keywords=keywords)
         if used + len(snippet) > budget_chars:
             parts.append(f"... (达到上下文预算，省略 {rel} 及之后的文件)")
             break

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -66,6 +67,8 @@ class ModelSpec:
     cli_isolated_command: tuple[str, ...] = ()
     # 联机成员共享的模型：(成员编号, 对方那边的别名)
     remote: tuple[str, str] = ()
+    kinds: tuple[str, ...] = ()      # 联机成员的这个 agent 接受哪些请求
+    context_tokens: int = 0          # 本地模型的上下文长度；0 表示不限制
     # 可写调用（execute 的实现者）。cli_write_command 为空表示不支持写代码。
     cli_write_command: tuple[str, ...] = ()
     cli_write_env: tuple[tuple[str, str], ...] = ()
@@ -73,6 +76,13 @@ class ModelSpec:
     @property
     def api_key(self) -> str:
         return os.environ.get(self.api_key_env, "") if self.api_key_env else ""
+
+    @property
+    def ready(self) -> bool:
+        """配置齐了没有。能不能真的用要靠 setup 实测。"""
+        if self.is_cli:
+            return self.cli_available()
+        return self.is_remote or not self.api_key_env or bool(self.api_key)
 
     @property
     def is_cli(self) -> bool:
@@ -137,6 +147,10 @@ def resolve_cli(name: str) -> str:
         home / ".local" / "bin" / f"{name}.exe",
         home / ".local" / "bin" / name,
     ]
+    if name == "ollama":
+        candidates.append(
+            Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "ollama.exe"
+        )
     if name == "codex":
         candidates += _codex_candidates()
         candidates.append(Path("/Applications/Codex.app/Contents/Resources/codex"))
@@ -329,6 +343,38 @@ def _gpt_cli() -> ModelSpec:
     return _agy_spec("gpt", "openai", "gpt-oss-120b-medium", "GPT_MODEL")
 
 
+OLLAMA_URL = "http://127.0.0.1:11434"
+
+
+def local_specs() -> dict[str, ModelSpec]:
+    """本机跑的文字模型：LOCAL_MODEL=qwen3:8b，多个用逗号分开，别名是 local、local2…
+
+    LOCAL_BASE_URL 指向 Ollama（默认）或任何兼容 OpenAI 接口的程序，如 LM Studio。
+    """
+    names = [n.strip() for n in _env("LOCAL_MODEL").split(",") if n.strip()]
+    base = _env("LOCAL_BASE_URL", OLLAMA_URL).rstrip("/")
+    openai = base.endswith("/v1")
+    try:
+        context = max(2048, int(_env("LOCAL_CONTEXT", "16384")))
+    except ValueError:
+        context = 16384
+    specs = {}
+    for number, name in enumerate(names[:4], start=1):
+        alias = "local" if number == 1 else f"local{number}"
+        specs[alias] = ModelSpec(
+            alias=alias,
+            # 同一系列的模型容易犯同样的错，按系列算厂家
+            family=re.split(r"[^a-z]", name.rsplit("/", 1)[-1].lower())[0] or "local",
+            transport="api",
+            provider="openai_compat" if openai else "ollama",
+            model=name,
+            base_url=base + ("/chat/completions" if openai else "/api/chat"),
+            max_tokens=4096,
+            context_tokens=context,
+        )
+    return specs
+
+
 _AVAILABLE = {
     ("claude", "cli"): _claude_cli,
     ("claude", "api"): _claude_api,
@@ -363,6 +409,7 @@ def build_models() -> dict[str, ModelSpec]:
         if factory is None:
             factory = _AVAILABLE[(alias, default)]
         models[alias] = factory()
+    models.update(local_specs())
     return models
 
 # 角色 -> 模型别名，可用 ROLE_<角色>=<别名> 覆盖
@@ -417,11 +464,13 @@ def suggest_roles(available: dict[str, ModelSpec]) -> dict[str, str]:
     def family(alias: str) -> str:
         return available[alias].family
 
-    worker = pick(["deepseek", "gemini", "gpt", "codex", "sonnet", "claude", "opus"])
+    # 本地模型水平差别很大，只有没别的可用时才自动分配
+    local = [a for a in available if a.startswith("local")]
+    worker = pick(["deepseek", "gemini", "gpt", "codex", "sonnet", "claude", "opus", *local])
     assert worker is not None
     skeptic = (
         pick(
-            ["gemini", "codex", "gpt", "claude", "sonnet", "opus", "deepseek"],
+            ["gemini", "codex", "gpt", "claude", "sonnet", "opus", "deepseek", *local],
             {family(worker)},
         )
         or worker

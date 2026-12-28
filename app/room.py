@@ -38,9 +38,14 @@ OFFLINE_AFTER = 12.0       # 多久没有同步算离线
 OFFER_TIMEOUT = 10.0       # 交出去没确认收到，就重新排队
 ABANDONED_AFTER = 75.0     # 请求方这么久没来问结果，当作不要了（要比它的断网宽限长）
 PICKUP_TIMEOUT = 900.0     # 等对方批准并开始的上限
-RUN_TIMEOUT = 1200.0       # 对方开始后的上限
+# 每类请求开始后的上限。ask 回答问题，code 回传改好的文件，image / audio 生成素材，
+# task 在对方自己的仓库里完成一个任务
+RUN_TIMEOUT = {"ask": 1200.0, "code": 1200.0, "image": 1800.0, "audio": 3600.0, "task": 10800.0}
+KINDS = tuple(RUN_TIMEOUT)
+CHUNK = 1_000_000          # 传文件时每块的字节数
+MAX_FILES = 120_000_000    # 整个房间暂存文件的上限
 KEEP_FINISHED = 300.0      # 结果保留多久，断线后还能再取
-MAX_PENDING = 20           # 每人同时在等的请求数
+MAX_PENDING = 24           # 每人同时在等的请求数
 
 
 class RoomError(RuntimeError):
@@ -144,6 +149,13 @@ def make_certificate() -> tuple[bytes, str]:
     return pem, hashlib.sha256(der).hexdigest()
 
 
+ALIAS = r"[a-z0-9_-]{1,20}"
+
+
+def clean_text(value: Any, limit: int) -> str:
+    return re.sub(r"[\x00-\x1f\x7f]+", " ", str(value)).strip()[:limit]
+
+
 def clean_name(name: str) -> str:
     """成员名会显示给所有人，也用在 名字/模型 这种写法里。"""
     name = re.sub(r"[\x00-\x1f\x7f/\\=,<>]+", " ", str(name)).strip()[:20].strip()
@@ -175,19 +187,21 @@ class Job:
     title: str
     system: str
     user: str
+    kind: str = "ask"
     # queued -> offered(已交出，等确认收到) -> waiting(等对方批准) -> running -> done | error
     state: str = "queued"
     text: str = ""
     created: float = 0.0
     changed: float = 0.0
     asked: float = 0.0  # 请求方最近一次来问的时间
+    files: dict[str, bytearray] = field(default_factory=dict)  # 执行方传回的文件
 
 
 class Room:
     """房间的全部状态。所有方法线程安全；clock 可替换，方便测试超时。"""
 
-    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
-        self.key = _b64(secrets.token_bytes(16))
+    def __init__(self, clock: Callable[[], float] = time.monotonic, key: str = "") -> None:
+        self.key = key or _b64(secrets.token_bytes(16))
         self.clock = clock
         self.members: dict[str, Member] = {}
         self.jobs: dict[str, Job] = {}
@@ -293,8 +307,12 @@ class Room:
             if target is None or not self.online(target):
                 raise RoomError("对方不在线")
             agent = str(body.get("agent"))
-            if not any(a["alias"] == agent for a in target.agents):
+            kind = str(body.get("kind") or "ask")
+            shared = next((a for a in target.agents if a["alias"] == agent), None)
+            if shared is None:
                 raise RoomError(f"{target.name} 没有共享 {agent}")
+            if kind not in shared["kinds"]:
+                raise RoomError(f"{target.name} 的 {agent} 不接受这类请求")
             # 编号由请求方给：断线重发时不会让对方多跑一次
             job_id = str(body.get("id", ""))
             if not re.fullmatch(r"[0-9a-f]{16}", job_id):
@@ -311,7 +329,7 @@ class Room:
             job = Job(
                 job_id, sender.id, target.id, agent,
                 str(body.get("role", ""))[:40], str(body.get("title", ""))[:100],
-                str(body.get("system", "")), str(body.get("user", "")),
+                str(body.get("system", "")), str(body.get("user", "")), kind,
                 created=now, changed=now, asked=now,
             )
             self.jobs[job.id] = job
@@ -330,7 +348,7 @@ class Room:
                         self._move(job, "offered")
                         sender = self.members.get(job.sender)
                         return {
-                            "id": job.id, "agent": job.agent, "role": job.role,
+                            "id": job.id, "agent": job.agent, "role": job.role, "kind": job.kind,
                             "title": job.title, "system": job.system, "user": job.user,
                             "from": job.sender, "from_name": sender.name if sender else "",
                         }
@@ -370,7 +388,34 @@ class Room:
                 self.cond.wait(min(left, 5.0))
             return {"state": job.state, "text": job.text}
 
+    def put_file(self, member: Member, job_id: str, name: str, offset: int, data: bytes) -> bool:
+        """执行方分块传回文件；返回 False 表示这个请求已经不需要了。"""
+        with self.cond:
+            job = self.jobs.get(job_id)
+            if job is None or job.target != member.id or job.state != "running":
+                return False
+            if job.kind not in ("image", "audio") or not re.fullmatch(r"[\w-]{1,40}\.\w{1,5}", name):
+                raise RoomError("不能传这个文件")
+            stored = job.files.setdefault(name, bytearray())
+            if not 0 <= offset <= len(stored) or len(job.files) > 8:
+                raise RoomError("文件分块对不上")
+            total = sum(len(f) for j in self.jobs.values() for f in j.files.values())
+            if total + len(data) > MAX_FILES:
+                raise RoomError("房间暂存的文件太多，请稍后再试")
+            stored[offset:] = data  # 重发同一块会覆盖，不会重复追加
+            return True
+
+    def get_file(self, member: Member, job_id: str, name: str, offset: int) -> tuple[bytes, int]:
+        with self.cond:
+            job = self.jobs.get(job_id)
+            if job is None or job.sender != member.id or name not in job.files:
+                raise RoomError("文件不存在或已经过期")
+            job.changed = self.clock()  # 正在取，先别清掉
+            data = job.files[name]
+            return bytes(data[max(0, offset) : max(0, offset) + CHUNK]), len(data)
+
     def cancel(self, member: Member, job_id: str) -> None:
+        """取消，或者结果已经取走、可以清掉了。"""
         with self.cond:
             job = self.jobs.get(job_id)
             if job is not None and job.sender == member.id:
@@ -405,7 +450,7 @@ class Room:
                 a["alias"] == job.agent for a in target.agents
             ):
                 problem = "对方停止共享这个模型了"
-            elif job.state == "running" and age > RUN_TIMEOUT:
+            elif job.state == "running" and age > RUN_TIMEOUT[job.kind]:
                 problem = "对方太久没有返回结果"
             elif job.state in ("queued", "waiting") and now - job.created > PICKUP_TIMEOUT:
                 problem = "对方一直没有批准"
@@ -416,12 +461,16 @@ class Room:
 
 def _clean_agents(value: Any) -> list[dict[str, Any]]:
     result = []
-    for item in value[:12] if isinstance(value, list) else []:
-        if isinstance(item, dict) and re.fullmatch(r"[a-z0-9_-]{1,20}", str(item.get("alias"))):
+    for item in value[:24] if isinstance(value, list) else []:
+        if isinstance(item, dict) and re.fullmatch(ALIAS, str(item.get("alias"))):
+            kinds = item.get("kinds")
             result.append(
                 {
                     "alias": item["alias"],
                     "family": str(item.get("family", ""))[:20],
+                    "kinds": [k for k in KINDS if k in kinds] if isinstance(kinds, list) else ["ask"],
+                    "repo": str(item.get("repo", ""))[:80],
+                    "note": clean_text(item.get("note", ""), 120),
                     "busy": bool(item.get("busy")),
                     "done": item["done"] if isinstance(item.get("done"), int) else 0,
                 }
@@ -431,7 +480,6 @@ def _clean_agents(value: Any) -> list[dict[str, Any]]:
 
 def _clean_tasks(value: Any) -> list[dict[str, Any]]:
     """进度来自其他人的电脑，限制大小，避免撑爆房间。"""
-
 
     def items(data: Any, key: str, limit: int) -> list[dict[str, Any]]:
         found = data.get(key) if isinstance(data, dict) else None
@@ -496,9 +544,15 @@ class _Server(ThreadingHTTPServer):
 
 
 class RoomServer:
-    def __init__(self, port: int = DEFAULT_PORT, room: Room | None = None) -> None:
+    def __init__(
+        self,
+        port: int = DEFAULT_PORT,
+        room: Room | None = None,
+        certificate: tuple[bytes, str] | None = None,
+    ) -> None:
         self.room = room or Room()
-        pem, self.fingerprint = make_certificate()
+        self.certificate = certificate or make_certificate()  # 重开时用原来的，邀请码才不变
+        pem, self.fingerprint = self.certificate
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         # ssl 只能从文件读证书，读完立刻删掉
@@ -574,6 +628,14 @@ class RoomServer:
                     return {"job": room_ref.ask(me, body)}
                 if path == "/wait":
                     return room_ref.wait_for(me, str(body["job"]), wait)
+                if path == "/put":
+                    data = base64.b64decode(str(body["data"]), validate=True)
+                    return {"wanted": room_ref.put_file(
+                        me, str(body["job"]), str(body["name"]), int(body["offset"]), data)}
+                if path == "/get":
+                    data, total = room_ref.get_file(
+                        me, str(body["job"]), str(body["name"]), int(body["offset"]))
+                    return {"data": base64.b64encode(data).decode(), "total": total}
                 if path == "/cancel":
                     room_ref.cancel(me, str(body["job"]))
                     return {}
@@ -705,6 +767,32 @@ class RoomClient:
                 raise RoomError(str(data.get("error") or f"房间返回 {response.status}"))
             return data
         raise OSError("连接失败")
+
+    # ---- 传文件 ----
+
+    def upload(self, job: str, path: Path) -> bool:
+        """传一个文件；返回 False 表示对方不要了。"""
+        data, offset = path.read_bytes(), 0
+        while True:
+            part = data[offset : offset + CHUNK]
+            body = {"job": job, "name": path.name, "offset": offset,
+                    "data": base64.b64encode(part).decode()}
+            if not self.call("/put", body, 60)["wanted"]:
+                return False
+            offset += len(part)
+            if offset >= len(data):
+                return True
+
+    def download(self, job: str, name: str, limit: int) -> bytes:
+        data = bytearray()
+        while True:
+            reply = self.call("/get", {"job": job, "name": name, "offset": len(data)}, 60)
+            if reply["total"] > limit:
+                raise RoomError("对方传来的文件太大")
+            part = base64.b64decode(reply["data"])
+            data += part
+            if len(data) >= reply["total"] or not part:
+                return bytes(data)
 
     # ---- 供下次启动或别的进程使用 ----
 

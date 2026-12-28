@@ -11,7 +11,9 @@ import shutil
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from .config import _AVAILABLE, _DEFAULT_TRANSPORT, ModelSpec
+import httpx
+
+from .config import _AVAILABLE, _DEFAULT_TRANSPORT, OLLAMA_URL, ModelSpec, _env, local_specs
 from .llm import LLMError, complete, extract_json
 
 PROBE_TIMEOUT = 120
@@ -43,6 +45,8 @@ def hint_for(message: str) -> str:
 
 def candidate(alias: str) -> tuple[ModelSpec | None, str]:
     """选这台机器上值得一试的接入方式：先命令行，再 API。"""
+    if alias.startswith("local"):
+        return local_specs()[alias], ""
     cli = _AVAILABLE.get((alias, "cli"))
     if cli is not None:
         spec = cli()
@@ -72,8 +76,24 @@ async def probe(alias: str) -> Probe:
     return Probe(alias, spec, True)
 
 
+def find_local_models() -> list[str]:
+    """问本机的 Ollama 装了哪些文字模型，大的在前。没在运行就返回空。"""
+    base = _env("LOCAL_BASE_URL", OLLAMA_URL).rstrip("/")
+    try:
+        with httpx.Client(trust_env=False, timeout=3) as client:
+            if base.endswith("/v1"):
+                return [m["id"] for m in client.get(base + "/models").json()["data"]
+                        if "embed" not in m["id"].lower()]
+            models = client.get(base + "/api/tags").json()["models"]
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        return []
+    models = [m for m in models if "embed" not in m["name"].lower()]
+    return [m["name"] for m in sorted(models, key=lambda m: -m.get("size", 0))]
+
+
 async def probe_all() -> list[Probe]:
-    return list(await asyncio.gather(*(probe(alias) for alias in _DEFAULT_TRANSPORT)))
+    aliases = [*_DEFAULT_TRANSPORT, *local_specs()]
+    return list(await asyncio.gather(*(probe(alias) for alias in aliases)))
 
 
 def update_env(path: Path, values: dict[str, str]) -> None:

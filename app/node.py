@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import secrets
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -13,11 +15,22 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from . import settings
+from .cluster import (
+    TaskOrder, Workspace, check_workspace, load_workspaces, remove_workspace, run_order,
+    save_workspace,
+)
 from .config import ModelSpec, build_models, runtime_dir
+from .generators import (
+    Generator, Request, check_generator, generate, load_generators, scratch_dir,
+)
+from .gitops import GitError
 from .llm import LLMError, complete, kill_tree
 from .progress import load_tasks
 from .remote import session_file
-from .room import DEFAULT_PORT, Invite, RoomClient, RoomError, RoomServer, clean_name, local_addresses
+from .room import (
+    DEFAULT_PORT, Invite, Room, RoomClient, RoomError, RoomServer, clean_name, local_addresses,
+)
 
 SYNC_EVERY = 3.0
 CONFIRM_EVERY = 4.0
@@ -29,9 +42,15 @@ Runner = Callable[..., Any]
 
 @dataclass
 class Shared:
-    """一个可以共享的本机模型。"""
+    """一个可以共享的本机能力：文字模型、素材生成器或工位。"""
 
-    spec: ModelSpec
+    kinds: tuple[str, ...]
+    family: str
+    spec: ModelSpec | None = None
+    generator: Generator | None = None
+    workspace: Workspace | None = None
+    note: str = ""
+    repo: str = ""      # 工位仓库的指纹，共享时填
     state: str = "off"  # off | testing | on
     busy: bool = False
     done: int = 0
@@ -50,12 +69,14 @@ class Incoming:
     user: str
     sender: str
     sender_name: str
+    kind: str = "ask"
     state: str = "waiting"  # waiting | running | done | failed | refused | cancelled
     detail: str = ""
     started: float = field(default_factory=time.time)
     seconds: int = 0
     decided: threading.Event = field(default_factory=threading.Event)
     allowed: bool = False
+    free: bool = False  # 不计入次数
     proc: subprocess.Popen | None = None
 
 
@@ -101,7 +122,13 @@ async def check_isolated(spec: ModelSpec, run: Runner = complete) -> None:
 
 
 class Node:
-    def __init__(self, models: dict[str, ModelSpec] | None = None, run: Runner = complete) -> None:
+    def __init__(
+        self,
+        models: dict[str, ModelSpec] | None = None,
+        run: Runner = complete,
+        home: Path | None = None,
+    ) -> None:
+        self.home = home or runtime_dir()  # 这个节点的身份、房间和设置放在哪
         self.lock = threading.RLock()
         self.run = run
         self.server: RoomServer | None = None
@@ -109,25 +136,65 @@ class Node:
         self.members: list[dict[str, Any]] = []
         self.problem = ""
         self.extra_hosts: list[str] = []
-        self.trusted: set[str] = set()   # 这次房间里不用逐次确认的成员
-        self.auto_accept = False         # 无人值守：房间里所有人的请求都直接跑
+        self.trusted: set[tuple[str, str]] = set()  # 这次房间里不用逐次确认的 (成员, 请求类别)
         self.limit = DEFAULT_LIMIT       # 这次房间里最多替别人跑几次
         self.used = 0
         self.share_progress = True
         self.incoming: list[Incoming] = []
+        self.rejoining = False
         self.generation = 0              # 离开房间后，旧线程据此退出
         available = build_models() if models is None else models
         self.shared = {
-            alias: Shared(spec)
+            alias: Shared(("ask", "code"), spec.family, spec=spec)
             for alias, spec in available.items()
-            if spec.can_isolate and (spec.cli_available() if spec.is_cli else spec.api_key)
+            if spec.can_isolate and spec.ready
         }
+        self.config_problem = ""
+        if models is None:
+            try:
+                for alias, item in load_generators().items():
+                    self.shared[alias] = Shared((item.kind,), item.family, generator=item,
+                                                note=item.note)
+            except LLMError as exc:
+                self.config_problem = str(exc)
+            self.refresh_workspaces()
+
+    def refresh_workspaces(self) -> None:
+        with self.lock:
+            rows = load_workspaces()
+            for alias in [a for a, s in self.shared.items() if s.workspace and a not in rows]:
+                del self.shared[alias]
+            for alias, item in rows.items():
+                old = self.shared.get(alias)
+                if old and old.workspace == item:
+                    continue
+                if old and not old.workspace:
+                    continue  # 和模型重名，save 时已拦下
+                spec = build_models().get(item.coder)
+                checks = "、".join(item.checks) or "无检查命令"
+                self.shared[alias] = Shared(
+                    ("task",), spec.family if spec else "", workspace=item,
+                    note=f"用 {item.coder} 写代码；{checks}")
+
+    def add_workspace(self, item: Workspace) -> None:
+        taken = self.shared.get(item.name)
+        if taken and not taken.workspace:
+            raise RoomError("工位名和模型重名了，请换一个")
+        save_workspace(item)
+        self.refresh_workspaces()
+
+    def drop_workspace(self, name: str) -> None:
+        remove_workspace(name)
+        self.refresh_workspaces()
 
     # ---- 房间 ----
 
+    def _session_file(self) -> Path:
+        return self.home / session_file().name
+
     def _client_id(self) -> str:
         """这台电脑的随机身份，断线重连时认得出是同一个人。"""
-        path = runtime_dir() / "client_id"
+        path = self.home / "client_id"
         try:
             found = path.read_text(encoding="ascii").strip()
             if len(found) == 32:
@@ -143,13 +210,92 @@ class Node:
         with self.lock:
             if self.client:
                 raise RoomError("已经在房间里了")
-            server = RoomServer(port)
+            server = self._reopen(port)
+            if server is None:
+                server = RoomServer(port)
+                self._reset_accept()  # 新房间可能是另一批人，要重新打开
             member = server.room.join(server.room.key, name, self._client_id(), host=True)
             self.server = server
             self.extra_hosts = [h.strip().strip("[]") for h in extra.replace("，", ",").split(",")
                                 if h.strip()]
             self._enter(RoomClient("127.0.0.1", server.port, server.fingerprint,
                                    member.token, member.id, member.name))
+            self._remember({
+                "mode": "host", "name": name, "port": server.port, "extra": extra,
+                "key": server.room.key, "pem": server.certificate[0].decode(),
+                "fingerprint": server.fingerprint,
+            })
+
+    def _reopen(self, port: int) -> RoomServer | None:
+        """开了"自动回到房间"时，用上次的钥匙和证书重开，发出去的邀请码继续有效。"""
+        last = self._last_room()
+        if not settings.enabled("rejoin", self.home) or last.get("mode") != "host" or last["port"] != port:
+            return None
+        return RoomServer(port, Room(key=last["key"]), (last["pem"].encode(), last["fingerprint"]))
+
+    # ---- 断线或重启后回到房间 ----
+
+    def _last_file(self) -> Path:
+        return self.home / "last_room.json"
+
+    def _last_room(self) -> dict[str, Any]:
+        try:
+            data = json.loads(self._last_file().read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def _remember(self, room: dict[str, Any] | None = None) -> None:
+        """记下房间和正在共享的能力。里面有房间钥匙，只有本人能读。"""
+        with self.lock:
+            data = {**(room or self._last_room())}
+            if not data:
+                return
+            data["shared"] = [a for a, s in self.shared.items() if s.state != "off"]
+            data["limit"] = self.limit
+            path = self._last_file()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+                json.dump(data, file, ensure_ascii=False)
+
+    def resume(self) -> None:
+        """启动时按设置回到上次的房间。连不上就在后台一直试。"""
+        last = self._last_room()
+        if not settings.enabled("rejoin", self.home) or not last:
+            return
+        self.limit = last.get("limit", self.limit)
+        for alias in last.get("shared", []):
+            if alias in self.shared:
+                self.set_shared(alias, True)
+        threading.Thread(target=self._rejoin_loop, daemon=True).start()
+
+    def _rejoin_loop(self) -> None:
+        """重新进房间，间隔逐渐拉长到 1 分钟。"""
+        with self.lock:
+            if self.rejoining:
+                return
+            self.rejoining = True
+        delay = 2.0
+        try:
+            while not self.client and settings.enabled("rejoin", self.home):
+                last = self._last_room()
+                if not last:
+                    return
+                try:
+                    if last["mode"] == "host":
+                        self.host(last["name"], last["port"], last["extra"])
+                    else:
+                        self.join(last["code"], last["name"], last["address"])
+                    return
+                except (RoomError, OSError) as exc:
+                    self.problem = f"正在自动回到房间：{str(exc).splitlines()[0]}"
+                    if "移出" in str(exc):
+                        return
+                time.sleep(delay)
+                delay = min(delay * 1.6, 60.0)
+        finally:
+            self.rejoining = False
 
     def join(self, code: str, name: str, address: str = "") -> None:
         invite = Invite.decode(code)
@@ -159,27 +305,47 @@ class Node:
         with self.lock:
             if self.client:
                 raise RoomError("已经在房间里了")
+            last = self._last_room()
+            if last.get("code") != "".join(code.split()):
+                self._reset_accept()  # 换了一个房间，可能是另一批人
             self._enter(client)
+            self._remember({"mode": "guest", "name": name, "code": "".join(code.split()),
+                            "address": address})
 
     def _enter(self, client: RoomClient) -> None:
         self.client, self.problem = client, ""
         self.trusted, self.used, self.members = set(), 0, []
         self.generation += 1
-        client.save(session_file())
+        client.save(self._session_file())
         for target in (self._sync_loop, self._poll_loop):
             threading.Thread(target=target, args=(client, self.generation), daemon=True).start()
+
+    def _reset_accept(self) -> None:
+        settings.save(
+            {k: False for k in settings.OPTIONS if k.startswith("accept_")}, self.home)
+
+    def quit_room(self) -> None:
+        """人主动离开：不再自动回来，自动同意也一起关掉。"""
+        self._last_file().unlink(missing_ok=True)
+        self._reset_accept()
+        self.leave()
+
+    def shutdown(self) -> None:
+        """关掉程序。设了自动回来就保留房间信息，否则清掉里面的钥匙。"""
+        if not settings.enabled("rejoin", self.home):
+            self._last_file().unlink(missing_ok=True)
+        self.leave()
 
     def leave(self, problem: str = "") -> None:
         with self.lock:
             client, server = self.client, self.server
             self.client = self.server = None
-            self.auto_accept = False  # 下一个房间可能是另一批人，要重新打开
             self.members, self.problem = [], problem
             self.generation += 1
             for job in self.incoming:
                 self._stop(job, "cancelled")
             try:
-                session_file().unlink(missing_ok=True)
+                self._session_file().unlink(missing_ok=True)
             except OSError:
                 pass  # 正被别的程序读着；离开后里面的身份已经没用了
         if client and not problem:
@@ -189,6 +355,8 @@ class Node:
                 pass
         if server:
             server.close()
+        if problem and "移出" not in problem and settings.enabled("rejoin", self.home):
+            threading.Thread(target=self._rejoin_loop, daemon=True).start()
 
     def kick(self, member: str) -> None:
         if self.client:
@@ -206,6 +374,7 @@ class Node:
             item = self.shared[alias]
             if not on:
                 item.state = "off"
+                self._remember()
                 return
             if item.state != "off":
                 return
@@ -215,12 +384,18 @@ class Node:
     def _test(self, item: Shared) -> None:
         error = ""
         try:
-            asyncio.run(check_isolated(item.spec, self.run))
-        except (LLMError, OSError, ValueError) as exc:
+            if item.spec:
+                asyncio.run(check_isolated(item.spec, self.run))
+            elif item.generator:
+                asyncio.run(check_generator(item.generator, self.run))
+            elif item.workspace:
+                item.repo = asyncio.run(check_workspace(item.workspace))
+        except (LLMError, OSError, ValueError, GitError) as exc:
             error = " ".join(str(exc).split())[:200] or "测试失败"
         with self.lock:
             if item.state == "testing":  # 测试期间可能被关掉
                 item.state, item.error = ("off", error) if error else ("on", "")
+                self._remember()
 
     def _free(self) -> list[str]:
         with self.lock:
@@ -235,7 +410,8 @@ class Node:
             with self.lock:
                 open_ = self.used < self.limit
                 agents = [
-                    {"alias": a, "family": s.spec.family, "busy": s.busy, "done": s.done}
+                    {"alias": a, "family": s.family, "busy": s.busy, "done": s.done,
+                     "kinds": list(s.kinds), "note": s.note, "repo": s.repo}
                     for a, s in self.shared.items()
                     if s.state == "on" and (open_ or s.busy)
                 ]
@@ -272,15 +448,19 @@ class Node:
         item = Incoming(
             str(job["id"]), str(job["agent"]), str(job["role"]), str(job["title"]),
             str(job["system"]), str(job["user"]), str(job["from"]), clean_name(job["from_name"]),
+            str(job.get("kind", "ask")),
         )
+        group = settings.ACCEPT_GROUP.get(item.kind, "")
         with self.lock:
             shared = self.shared.get(item.agent)
             # 以本机状态为准，不相信房间转来的内容
             if shared is None or shared.state != "on" or shared.busy or self.used >= self.limit:
                 return
+            if item.kind not in shared.kinds:
+                return
             shared.busy = True
             self.used += 1
-            if self.auto_accept or item.sender in self.trusted:
+            if settings.enabled(f"accept_{group}", self.home) or (item.sender, group) in self.trusted:
                 item.allowed = True
                 item.decided.set()
             self.incoming = [*self.incoming[-49:], item]
@@ -317,15 +497,13 @@ class Node:
             threading.Thread(
                 target=self._watch, args=(client, item, finished), daemon=True).start()
             try:
-                text = asyncio.run(self.run(
-                    shared.spec, item.system, item.user, isolated=True,
-                    on_start=lambda proc: self._started(item, proc)))
-            except (LLMError, OSError, ValueError) as exc:
+                text = asyncio.run(self._work(client, item, shared))
+            except (LLMError, OSError, ValueError, RoomError) as exc:
                 if item.state == "running":
                     item.state = "failed"
                     item.detail = " ".join(str(exc).split())[:300]
                 # 原始报错可能带本机路径，不发给对方
-                self._report(client, item, "error", "对方的模型调用失败")
+                self._report(client, item, "error", "对方没能完成，原因在对方的界面里")
             else:
                 if item.state == "running":
                     item.state = "done"
@@ -336,10 +514,34 @@ class Node:
         finally:
             with self.lock:
                 shared.busy = False
-                if not ran:
-                    self.used -= 1  # 没真正跑，不占次数
+                if not ran or item.free:
+                    self.used -= 1  # 没真正跑，或者是工位返工，不占次数
             item.seconds = round(time.time() - item.started)
             item.system = ""
+
+    async def _work(self, client: RoomClient, item: Incoming, shared: Shared) -> str:
+        def on_start(proc: subprocess.Popen) -> None:
+            self._started(item, proc)
+
+        if shared.spec:
+            return await self.run(shared.spec, item.system, item.user, isolated=True,
+                                  on_start=on_start)
+        if shared.generator:
+            folder = scratch_dir()
+            try:
+                path = await generate(shared.generator, Request.parse(item.user), folder,
+                                      on_start=on_start, shared=True)
+                if not await asyncio.to_thread(client.upload, item.id, path):
+                    raise LLMError("对方不要了")
+                return json.dumps({"file": path.name})
+            finally:
+                shutil.rmtree(folder, ignore_errors=True)
+        assert shared.workspace
+        order = TaskOrder.model_validate_json(item.user)
+        item.free = bool(order.previous)
+        report = await run_order(shared.workspace, order, on_start=on_start,
+                                 cancelled=lambda: item.state != "running")
+        return report.model_dump_json()
 
     def _deliver(self, client: RoomClient, item: Incoming, text: str) -> None:
         """已经花了额度的结果，断网时多试几次。"""
@@ -379,15 +581,18 @@ class Node:
         if proc:
             kill_tree(proc)
 
-    def set_auto_accept(self, on: bool) -> None:
+    def change_settings(self, changes: dict[str, bool]) -> None:
         with self.lock:
-            if on and not self.client:
-                raise RoomError("先进房间，再打开自动同意")
-            self.auto_accept = on
-            for job in self.incoming if on else []:
-                if job.state == "waiting" and not job.decided.is_set():
+            now = settings.save(changes, self.home)
+            for job in self.incoming:  # 已经在等的也一起放行
+                group = settings.ACCEPT_GROUP.get(job.kind, "")
+                if job.state == "waiting" and not job.decided.is_set() and now.get(f"accept_{group}"):
                     job.allowed = True
                     job.decided.set()
+
+    def set_limit(self, limit: int) -> None:
+        self.limit = max(0, min(limit, 100_000))
+        self._remember()
 
     def decide(self, job: str, choice: str) -> None:
         """choice: once | always | refuse | stop"""
@@ -398,10 +603,12 @@ class Node:
             self._stop(item, "refused")
             return
         with self.lock:
+            group = settings.ACCEPT_GROUP.get(item.kind, "")
             if choice == "always":
-                self.trusted.add(item.sender)
+                self.trusted.add((item.sender, group))
             same = [j for j in self.incoming if j.state == "waiting" and not j.decided.is_set()
-                    and (j is item or (choice == "always" and j.sender == item.sender))]
+                    and (j is item or (choice == "always" and j.sender == item.sender
+                                       and settings.ACCEPT_GROUP.get(j.kind) == group))]
             for one in same:
                 one.allowed = True
                 one.decided.set()
@@ -422,17 +629,19 @@ class Node:
                 },
                 "agents": [
                     {
-                        "alias": a, "family": s.spec.family, "state": s.state, "busy": s.busy,
-                        "done": s.done, "error": s.error, "notes": global_notes(a),
+                        "alias": a, "family": s.family, "state": s.state, "busy": s.busy,
+                        "done": s.done, "error": s.error, "kinds": s.kinds, "note": s.note,
+                        "notes": global_notes(a.split("-")[0]) if s.spec or s.generator else "",
                     }
                     for a, s in self.shared.items()
                 ],
                 "limit": self.limit, "used": self.used,
-                "auto_accept": self.auto_accept,
-                "trusted": sorted(self.trusted), "share_progress": self.share_progress,
+                "settings": settings.load(self.home), "config_problem": self.config_problem,
+                "share_progress": self.share_progress,
                 "incoming": [
                     {
                         "id": j.id, "agent": j.agent, "role": j.role, "title": j.title,
+                        "kind": j.kind, "decided": j.decided.is_set(),
                         "sender": j.sender, "from": j.sender_name, "state": j.state,
                         "detail": j.detail, "size": len(j.system) + len(j.user),
                         "seconds": j.seconds or round(time.time() - j.started),
