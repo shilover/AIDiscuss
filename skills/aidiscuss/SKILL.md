@@ -85,14 +85,17 @@ Git Bash / WSL 下换成 `sh` 版脚本即可（`start` 会自动转交给 Power
 然后**分次轮询**，每次调用只查一次状态，不要用死循环阻塞：
 
 ```powershell
-Test-Path "<out>\plan.md"                    # True 即完成
+Test-Path "<out>\*\plan.md"                    # True 即完成
 Get-Content "<out>\run.err.log" -Encoding UTF8 -Tail 20   # 看是否有报错
 Get-Content "<out>\run.out.log" -Encoding UTF8 -Tail 20   # 看进度
 ```
 
 （日志是 UTF-8；Git Bash 下直接 `tail` 即可。）
 
-完成后读取 `<out>\plan.md`，用中文向用户汇报：
+产物在 `<out>` 下自动新建的 `<时间>_<需求摘要>` 子目录里，这个子目录就是后面说的**会话目录**；日志留在 `<out>`。
+每次讨论换一个新的 `<out>`，免得把上次的方案当成这次的。
+
+完成后读取会话目录里的 `plan.md`，用中文向用户汇报：
 
 1. 一句话结论
 2. 决策记录与关键取舍
@@ -124,6 +127,15 @@ Get-Content "<out>\run.out.log" -Encoding UTF8 -Tail 20   # 看进度
 
 中断后重新运行同一条命令即可续跑。
 
+用户想从需求一直做到完成时，用 `start run`，参数是 `discuss` 和 `split` 的合并，`--out` 必填：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "$HOME\.agents\skills\aidiscuss\scripts\aidiscuss.ps1" start run `
+  --repo "<仓库>" --file "<需求.md>" --check "npm test" --setup "npm ci" --out "<输出目录>"
+```
+
+用户没有打开自动确认时，它拆完任务就会结束，这时会话目录里有 `tasks.md`；接着按上面第 2 步请用户确认，再 `start execute`。
+
 ### 5. 图形界面和联机
 
 用户想看进度，或想和朋友共用模型时，请他运行 `gui` 子命令，会打开一个本机网页。
@@ -135,7 +147,9 @@ Get-Content "<out>\run.out.log" -Encoding UTF8 -Tail 20   # 看进度
 
 ### 6. 制作图片和音频
 
-用 `assets plan` → 用户确认 → `assets make`，再请用户在界面里挑选。`make` 每张约 1 分钟，数量多时后台运行。
+用 `assets plan` → 用户确认 → `assets make`，再请用户在界面里挑选。`make` 每张约 1 分钟，数量多时用
+`start assets make --session <会话目录>` 后台运行，看会话目录里 `run.out.log` 的最后一行判断结果。
+`assets approve` 和 `approve` 一样，只能由用户自己运行。能做哪些种类用 `assets generators` 查看。
 
 ## 失败处理
 

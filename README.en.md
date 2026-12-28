@@ -387,7 +387,9 @@ Wrapper subcommands:
 | `config` | print the resolved project root, interpreter and config path (for debugging) |
 | `discuss` | run a discussion in the foreground |
 | `start` | run a discussion in the background and return immediately (requires `--out`) |
+| `start run` | go from discussion to finished code in the background (requires `--out`); without auto-approval it ends once the tasks are split |
 | `start execute` | run `execute` in the background (requires `--session`); logs go to the session directory |
+| `start assets make` | generate assets in the background (requires `--session`); logs go to the session directory |
 | `setup` / `split` / `approve` / `execute` | see "Commands" above |
 
 ### Why `start`
@@ -396,7 +398,7 @@ A full `--rounds 3` discussion takes about 40-60 minutes, far beyond a single co
 timeout. `start` puts it in the background and returns immediately:
 
 - logs: `<out>\run.out.log`, `<out>\run.err.log` (UTF-8)
-- completion marker: `<out>\plan.md` appears
+- completion marker: `<out>\<time>_<summary>\plan.md` appears; check with `Test-Path "<out>\*\plan.md"`
 - poll in separate calls; never block in a loop
 
 ### Troubleshooting

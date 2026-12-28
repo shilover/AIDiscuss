@@ -16,14 +16,20 @@
 | 命令 | 说明 |
 | --- | --- |
 | `discuss` | 执行讨论，产出方案 |
-| `start` | 同 `discuss`，但后台运行并立即返回（skill 包装层提供） |
+| `start` | 同 `discuss`，但后台运行并立即返回（skill 包装层提供），必须给 `--out` |
 | `doctor` | 真实调用每个端点，检查是否可用 |
 | `models` | 查看角色  模型  传输的分配 |
 | `setup` | 实测本机可用的模型，分配角色并写入 `.env`（`--dry-run` 只看） |
-| `split` | 拆任务：`--session`、`--check`（可重复）、`--setup`（可重复）、`--no-check` |
+| `split` | 拆任务：`--session`、`--check`（可重复）、`--setup`（可重复）、`--no-check`、`--team`、`--remote`、`--role` |
 | `approve` | **由用户本人**在终端里确认：`--session` |
-| `execute` | 写代码并验收：`--session`、`--allow-same-family`；重复运行即续跑 |
-| `start execute` | 后台运行 `execute` |
+| `execute` | 写代码并验收：`--session`、`--allow-same-family`、`--role`；重复运行即续跑 |
+| `start execute` | 后台运行 `execute`，必须给 `--session` |
+| `run` | 讨论、拆任务、写代码连着做。没打开自动确认时，拆完任务就以退出码 4 结束，等用户确认 |
+| `start run` | 后台运行 `run`，必须给 `--out` |
+| `assets` | 制作图片和音频，见[素材](#素材) |
+| `start assets make` | 后台运行 `assets make`，必须给 `--session` |
+| `gui` | 打开图形界面，联机也在这里。由用户自己运行 |
+| `unattended` | 不带参数时列出无人值守设置。**只能由用户本人**打开 |
 | `config` | 打印 skill 解析到的项目根、解释器与配置文件路径（排障用） |
 
 `discuss` 参数：
@@ -35,7 +41,41 @@
 | `--file` / `-f` | | 从文件读取需求（UTF-8） |
 | `--rounds` | 3 | 最大讨论轮次，1~6 |
 | `--out` | `sessions/` | 输出目录 |
-| `--no-scout` | 开 | 跳过 LLM 选文件，只用关键词检索 |
+| `--no-scout` | 关 | 跳过 LLM 选文件，只用关键词检索 |
+| `--resume` | | 从已有会话目录续跑 |
+| `--context-budget` | 60000 | 材料包字符预算 |
+| `--history-budget` | 40000 | 交叉质询历史字符预算，0 表示不限制 |
+| `--with-minutes` | 关 | 把完整讨论纪要也写进方案 |
+| `--plan-scope` | `latest` | `latest` 只取每个角色的最终立场，`all` 取所有轮次 |
+| `--role` | | 这一次换用别的模型，如 `skeptic=李四/codex`，可重复 |
+
+`run` 的参数：`--repo`、`--requirement` / `--file`、`--rounds`（默认 2）、`--out`，
+以及和 `split` / `execute` 相同的 `--check`、`--setup`、`--no-check`、`--team`、`--remote`、`--role`、`--allow-same-family`。
+
+### 联机分工
+
+用之前，用户要先在界面里进房间。
+
+| 参数 | 说明 |
+| --- | --- |
+| `--role skeptic=李四/codex` | 某个角色改用联机成员的模型 |
+| `--team auto` 或 `--team 李四/codex` | 拆任务时可以分派给这些成员；`auto` 表示所有在线且能写代码的 |
+| `--remote origin` | 集群模式共用的 git 远端，会往上推送 `aidiscuss/` 开头的分支 |
+
+别人写的代码要用户看过才会在本机运行。后台任务没法当场询问，请用户到界面里看，或自己在终端里运行 `execute`。
+
+### 素材
+
+| 命令 | 说明 |
+| --- | --- |
+| `assets plan` | 列清单：`--requirement` / `--file`，或用 `--session` 根据讨论结论来列；`--repo`、`--out` |
+| `assets approve` | **由用户本人**在终端里确认：`--session` |
+| `assets make` | 生成还缺的：`--session`、`--use <生成器>`；`--only <编号> --note <意见>` 重做一条 |
+| `assets pick` | 选中文件：`--session`、`--item`、`--file`；都不填则每条选第一个 |
+| `assets export` | 把选中的复制进项目：`--session`、`--overwrite` |
+| `assets generators` | 列出可用的生成器 |
+
+Codex 能用时自带生图；音频和其他图片模型要先由用户写进项目根的 `generators.json`。
 
 ## 角色与模型
 
@@ -49,7 +89,7 @@
 | host | deepseek | 判断收敛、提点未解决分歧 |
 | judge | claude | 分歧裁决、反例判定、最终方案 |
 | splitter | claude | 拆任务 |
-| coder | deepseek | 写代码（dsh / codex / claude 命令行） |
+| coder | deepseek | 写代码（dsh / codex / claude 命令行，或本地模型） |
 | reviewer | claude | 验收，要和 coder 不同厂家 |
 
 以上是全部可用时的默认值，实际以 `models` 的输出为准。
@@ -68,6 +108,9 @@ Gemini 只做窄任务、不做裁决。
 | `sonnet` | agy | `claude-sonnet-4-6` |
 | `opus` | agy | `claude-opus-4-6-thinking` |
 | `gpt` | agy | `gpt-oss-120b-medium` |
+| `local`、`local2`… | 本机的 Ollama 或兼容 OpenAI 接口的程序 | 在 `.env` 里填 `LOCAL_MODEL`、`LOCAL_BASE_URL`、`LOCAL_CONTEXT` |
+
+本地模型水平差别很大，有别的模型可用时 `setup` 不会自动分配，要在 `ROLE_*` 里指定。材料超过 `LOCAL_CONTEXT` 会直接报错。
 
 `agy` 是 Antigravity CLI，一个 harness 里同时提供 Gemini / Claude / GPT，用 `--model` 切换。
 若 `agy` 不在 PATH，`app/config.py::resolve_cli` 会自动尝试 `~/.gemini/bin/agy.exe`。
@@ -82,18 +125,21 @@ ROLE_SKEPTIC=gpt          # 改用 agy 的 GPT
 
 ## 输出产物
 
-写入 `<out>/`（默认 `<项目根>\sessions\<时间>_<需求摘要>\`，项目根用 `config` 子命令查看）：
+写入会话目录 `<out>\<时间>_<需求摘要>\`；不给 `--out` 时，`<out>` 是 `<项目根>\sessions`（项目根用 `config` 子命令查看）：
 
 | 文件 | 内容 |
 | --- | --- |
-| `plan.md` | **最终方案**：结论、决策记录、改动清单、测试、风险、反例判定、保留意见、讨论纪要 |
+| `plan.md` | **最终方案**：结论、决策记录、改动清单、测试、风险、反例判定、保留意见（讨论纪要要加 `--with-minutes`） |
 | `plan.html` | 同上的单文件 HTML，内联样式、明暗主题自适应、可离线打开、可直接转发评审 |
 | `transcript.jsonl` | 全部发言（结构化），可回放 |
 | `context.md` | 本次使用的代码材料包 |
 | `judgment.json` | 裁决原始结果 |
 | `meta.json` | 需求与仓库信息 |
+| `tasks.md` / `tasks.json` | 任务清单（`split` / `run`） |
+| `result.md`、`execute/` | 执行结果，以及每次的改动、检查输出和验收原文 |
+| `assets.md` / `assets.json`、`assets/` | 素材清单和生成的文件 |
 
-`start` 子命令另外写 `run.out.log` / `run.err.log`。
+`start` 另外写 `run.out.log` / `run.err.log`，位置是你给的 `--out` 或 `--session` 目录。程序的提示和大多数错误在 `run.out.log` 里。
 
 ## CLI 适配差异
 
@@ -126,7 +172,8 @@ ROLE_SKEPTIC=gpt          # 改用 agy 的 GPT
 
 ## 已知限制
 
-- `discuss` 只出方案；`execute` 串行执行，只在独立分支里改代码。
+- `discuss` 只出方案；`execute` 只在独立分支里改代码。全部由本机做时一个任务接一个任务；
+  分给联机成员时，没有依赖、改的文件不重叠的任务会同时进行。
 - 上下文按字符预算截断，超大仓库可能漏掉相关文件（见 `app/context.py` 的 `budget_chars`）。
 - `skeptic` 反例去重按文本归一化，语义相同但措辞不同的反例不会合并。
 - 走 CLI 时无法控制 `temperature`。
@@ -140,7 +187,7 @@ ROLE_SKEPTIC=gpt          # 改用 agy 的 GPT
 | 缺少 API Key | 检查 `<项目根>\.env`，或把 `*_TRANSPORT` 改成 `cli` |
 | 角色配置引用了未知模型 | `.env` 里 `ROLE_*` 只能填上表中的别名 |
 | 账号受限 / 需要验证 / 没登录 | 请用户自己处理账号，之后运行 `setup` |
-| 讨论超时/中断 | 看 `<out>\run.err.log`；把原文交给用户，别反复重试 |
+| 讨论超时/中断 | 看 `<out>\run.out.log` 和 `run.err.log`；把原文交给用户，别反复重试 |
 | 中文乱码 | CLI 入口已强制 UTF-8；仍乱码时设 `NO_COLOR=1` 并用 `-Encoding UTF8` 读文件 |
 
 ## 在 bash（Git Bash / WSL）里调用

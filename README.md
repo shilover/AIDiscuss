@@ -396,7 +396,9 @@ Git Bash / WSL：
 | `config` | 打印解析到的项目根、解释器、配置文件路径（排障用） |
 | `discuss` | 前台执行讨论 |
 | `start` | 后台执行讨论并立即返回（必须给 `--out`） |
+| `start run` | 后台从讨论做到写完代码（必须给 `--out`）；没打开自动确认时，拆完任务就结束 |
 | `start execute` | 后台执行 `execute`（必须给 `--session`），日志写在会话目录里 |
+| `start assets make` | 后台生成素材（必须给 `--session`），日志写在会话目录里 |
 | `setup` / `split` / `approve` / `execute` | 同上面「命令」一节 |
 
 ### 为什么用 `start`
@@ -404,7 +406,7 @@ Git Bash / WSL：
 完整讨论 `--rounds 3` 约 40~60 分钟，远超单条命令的超时。`start` 把讨论放到后台并立即返回：
 
 - 日志：`<out>\run.out.log`、`<out>\run.err.log`（UTF-8）
-- 完成标志：`<out>\plan.md` 出现
+- 完成标志：`<out>\<时间>_<需求摘要>\plan.md` 出现，可以用 `Test-Path "<out>\*\plan.md"` 检查
 - 轮询时分次检查即可，不要用死循环阻塞
 
 ### 排障

@@ -8,10 +8,12 @@ aidiscuss.ps1  AIDiscuss 多模型代码方案讨论器的 skill 包装器。
   aidiscuss.ps1 discuss --repo <仓库> --file <需求.md> --rounds 2 --out <目录>
   aidiscuss.ps1 split   --session <会话目录> --check "npm test"
   aidiscuss.ps1 start   --repo <仓库> --file <需求.md> --rounds 2 --out <目录>
+  aidiscuss.ps1 start run --repo <仓库> --file <需求.md> --check "npm test" --out <目录>
   aidiscuss.ps1 start execute --session <会话目录>
+  aidiscuss.ps1 start assets make --session <会话目录>
 
 start = 后台运行并立即返回，避免 agent 的命令超时。默认运行 discuss，
-        写成 start execute 则运行 execute。
+        也可以写明 discuss、run、execute 或 assets make。
 
 注意：本脚本故意不使用 param 块。--repo / --out 这类 CLI 参数如果交给
 PowerShell 参数绑定，会被当成 -repo / -out 解析（-out 还会和 -OutVariable
@@ -110,13 +112,19 @@ if ($Command -ne 'start') {
     Invoke-Aidiscuss -Arguments (@($Command) + $Rest)
 }
 
-# ---- start：后台运行 discuss 或 execute ----
-$job = 'discuss'
-if ($Rest.Count -gt 0 -and @('discuss', 'execute') -contains $Rest[0]) {
-    $job = [string]$Rest[0]
-    $Rest = @($Rest | Select-Object -Skip 1)
+# ---- start：后台运行耗时的命令，不写命令名时是 discuss ----
+$words = @()
+foreach ($a in $Rest) {
+    if ([string]$a -like '-*') { break }
+    $words += [string]$a
 }
-if ($job -eq 'execute') { $dirOption = '--session' } else { $dirOption = '--out' }
+if ($words.Count -gt 0) { $job = $words -join ' ' } else { $job = 'discuss' }
+$Rest = @($Rest | Select-Object -Skip $words.Count)
+$dirOptions = @{ 'discuss' = '--out'; 'run' = '--out'; 'execute' = '--session'; 'assets make' = '--session' }
+$dirOption = $dirOptions[$job]
+if (-not $dirOption) {
+    throw "aidiscuss start: 不能后台运行 $job，只支持 discuss、run、execute、assets make。"
+}
 $outDir = Get-OptionValue -Arguments $Rest -Name $dirOption
 if (-not $outDir) {
     throw "aidiscuss start ${job}: 必须用 $dirOption <目录>（后台运行需要先知道产物位置）。"
@@ -127,11 +135,14 @@ $outDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPat
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 $stdoutLog = Join-Path $outDir 'run.out.log'
 $stderrLog = Join-Path $outDir 'run.err.log'
+# 接上空输入：否则隐藏窗口会被当成有人在终端前，遇到要确认的地方就一直等下去
+$stdinFile = Join-Path $outDir 'run.in'
+[System.IO.File]::WriteAllText($stdinFile, '')
 
 $shell = (Get-Command pwsh -ErrorAction SilentlyContinue)
 if (-not $shell) { $shell = Get-Command powershell -ErrorAction Stop }
 
-$childArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath, $job) + $Rest
+$childArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath) + ($job -split ' ') + $Rest
 $quoted = foreach ($a in $childArgs) {
     if ($a -match '[\s"]') { '"' + ($a -replace '"', '\"') + '"' } else { $a }
 }
@@ -139,6 +150,7 @@ $quoted = foreach ($a in $childArgs) {
 $proc = Start-Process -FilePath $shell.Source `
     -ArgumentList ($quoted -join ' ') `
     -WorkingDirectory (Get-Location).ProviderPath `
+    -RedirectStandardInput $stdinFile `
     -RedirectStandardOutput $stdoutLog `
     -RedirectStandardError $stderrLog `
     -WindowStyle Hidden `

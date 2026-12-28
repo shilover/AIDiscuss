@@ -60,10 +60,17 @@ export PYTHONPATH
 
 if [ "${1:-}" = "start" ]; then
   shift
-  job=discuss; dir_option=--out
-  case "${1:-}" in
-    discuss) shift ;;
-    execute) job=execute; dir_option=--session; shift ;;
+  words=()
+  while [ $# -gt 0 ]; do
+    case "$1" in -*) break ;; esac
+    words+=("$1"); shift
+  done
+  if [ ${#words[@]} -eq 0 ]; then words=(discuss); fi
+  job="${words[*]}"
+  case "$job" in
+    discuss|run) dir_option=--out ;;
+    execute|"assets make") dir_option=--session ;;
+    *) echo "aidiscuss start: 不能后台运行 $job，只支持 discuss、run、execute、assets make。" >&2; exit 1 ;;
   esac
   out=""; previous=""
   for arg in "$@"; do
@@ -76,7 +83,7 @@ if [ "${1:-}" = "start" ]; then
     exit 1
   fi
   mkdir -p "$out"
-  nohup "$PY" -P -m app.cli "$job" "$@" >"$out/run.out.log" 2>"$out/run.err.log" </dev/null &
+  nohup "$PY" -P -m app.cli "${words[@]}" "$@" >"$out/run.out.log" 2>"$out/run.err.log" </dev/null &
   echo "AIDISCUSS_STARTED pid=$!"
   echo "AIDISCUSS_OUT $out"
   exit 0

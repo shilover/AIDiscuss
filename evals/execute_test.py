@@ -569,6 +569,60 @@ def test_cli_location(base: Path) -> None:
     assert "自己装的" in run({"CODEX_PATH": str(base / "自己装的" / "codex")})
 
 
+def test_background_start(base: Path) -> None:
+    """skill 包装脚本的 start：用假的 app.cli 记下收到的参数，确认各命令都能后台运行。"""
+    home = base / "home"
+    (home / "app").mkdir(parents=True)
+    (home / "app/__init__.py").write_text("", "utf-8")
+    (home / "app/cli.py").write_text(
+        "import json, sys\nprint(json.dumps(sys.argv[1:], ensure_ascii=False))\n", "utf-8")
+    scripts = ROOT / "skills/aidiscuss/scripts"
+    if sys.platform == "win32":
+        shell = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(scripts / "aidiscuss.ps1")]
+    else:
+        shell = ["bash", str(scripts / "aidiscuss.sh")]
+    env = {**os.environ, "AIDISCUSS_HOME": str(home), "PYTHONIOENCODING": "utf-8"}
+
+    def start(*args: str) -> subprocess.CompletedProcess:
+        return subprocess.run([*shell, "start", *args], env=env, capture_output=True,
+                              stdin=subprocess.DEVNULL, timeout=60)
+
+    def received(folder: Path) -> list[str]:
+        log = folder / "run.out.log"
+        for _ in range(300):
+            text = log.read_text("utf-8-sig").strip() if log.is_file() else ""
+            if text:
+                return json.loads(text)
+            time.sleep(0.1)
+        raise AssertionError("后台任务没有输出")
+
+    cases = [
+        ([], ["discuss"], "--out"),
+        (["discuss"], ["discuss"], "--out"),
+        (["run"], ["run"], "--out"),
+        (["execute"], ["execute"], "--session"),
+        (["assets", "make"], ["assets", "make"], "--session"),
+    ]
+
+    def check(case) -> None:  # noqa: ANN001
+        number, (words, command, option) = case
+        folder = base / f"输出 {number}"
+        rest = ["--check", "npm test", option, str(folder)]
+        result = start(*words, *rest)
+        assert result.returncode == 0, result.stderr
+        assert received(folder) == [*command, *rest]
+        assert start(*words, "--check", "x").returncode != 0, "没给目录要报错"
+
+    def refuse(words: list[str]) -> None:
+        folder = base / "不该出现"
+        assert start(*words, "--session", str(folder)).returncode != 0
+        assert not folder.exists(), "确认只能由人做，不能放到后台"
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(check, enumerate(cases)))
+        list(pool.map(refuse, (["approve"], ["assets", "approve"], ["assets"])))
+
+
 def test_no_hardcoded_paths(base: Path) -> None:
     names = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True,
                            encoding="utf-8", check=True).stdout.split("\n")
