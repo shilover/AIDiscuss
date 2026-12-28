@@ -28,6 +28,10 @@ class LLMError(RuntimeError):
     pass
 
 
+class PlainError(LLMError):
+    """原因里没有本机路径和程序输出，可以原样告诉联机的对方。"""
+
+
 # ---------------------------------------------------------------- JSON 解析
 
 

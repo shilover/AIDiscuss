@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import os
 import re
+import shutil
 import stat
 from pathlib import Path
 
@@ -115,7 +116,12 @@ def apply(changes: Changes, workdir: Path) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         if target.is_file() and b"\r\n" in target.read_bytes() and b"\r\n" not in data and b"\0" not in data:
             data = data.replace(b"\n", b"\r\n")  # 保持原来的换行符，否则整份文件都算改了
-        target.write_bytes(data)
+        # 换掉文件而不是原地写：原文件可能和别处是同一份（硬链接）
+        temporary = target.with_name(f".{target.name}.aidiscuss-tmp")
+        temporary.write_bytes(data)
+        if target.is_file():
+            shutil.copymode(target, temporary)
+        os.replace(temporary, target)
 
 
 def dump(changes: Changes) -> dict[str, str | None]:

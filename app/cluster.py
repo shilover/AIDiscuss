@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 from . import gitops, patch
 from .config import build_models, runtime_dir
 from .gitops import GitError, git
-from .llm import LLMError, complete, run_blocking
+from .llm import LLMError, PlainError, complete, run_blocking
 from .prompts import SYSTEM, render_task
 from .room import ALIAS
 from .schemas import Task
@@ -158,6 +158,18 @@ def check_order(order: TaskOrder) -> None:
             raise LLMError(f"{path}：{reason}")
 
 
+def is_rework(item: Workspace, order: TaskOrder) -> bool:
+    """确实是在返工这个工位自己刚交过的结果。"""
+    if not order.previous or not re.fullmatch(BRANCH, order.branch):
+        return False
+    try:
+        root, _ = gitops.repo_root(Path(item.repo))
+        tree = _worktree(root, order.branch)
+        return tree.is_dir() and gitops.head(tree) == order.previous
+    except GitError:
+        return False
+
+
 async def run_order(
     item: Workspace, order: TaskOrder, *,
     on_start: Callable[[subprocess.Popen], None] | None = None,
@@ -167,7 +179,7 @@ async def run_order(
     check_order(order)
     spec = build_models().get(item.coder)
     if spec is None or not spec.can_write or not spec.ready:
-        raise LLMError(f"工位的模型 {item.coder} 现在不能用")
+        raise PlainError(f"工位的模型 {item.coder} 现在不能用")
     root, prefix = gitops.repo_root(Path(item.repo))
     tree = _worktree(root, order.branch)
     workdir = tree / prefix if prefix else tree
@@ -207,7 +219,7 @@ async def run_order(
 
         files = (gitops.changed_files(tree) - noise) & allowed
         if not files:
-            raise LLMError("没有产生任何改动")
+            raise PlainError("没有产生任何改动")
         _check_result(tree, files, allowed)
         gitops.stage(tree, files)
         commit = gitops.commit(tree, f"{order.task.id} {order.task.title}".strip())
@@ -216,7 +228,9 @@ async def run_order(
         await run_blocking(
             git, root, "push", "--quiet", item.remote, f"{commit}:refs/heads/{order.branch}")
         return TaskReport(commit=commit, summary=summary.strip()[-1500:],
-                          checks=output[-3000:] if item.checks else "（工位没有登记检查命令）")
+                          # 命令和原始输出可能带本机路径，只报结果
+                          checks=f"{len(item.checks)} 条检查命令都通过" if item.checks
+                          else "工位没有登记检查命令")
     except GitError as exc:
         raise LLMError(f"工位的 git 操作失败：{exc}") from exc
 
@@ -252,10 +266,14 @@ def _prepare(root: Path, tree: Path, item: Workspace, order: TaskOrder) -> None:
     if git(root, "rev-parse", "--is-shallow-repository", check=False).strip() == "true":
         git(root, "fetch", "--quiet", "--unshallow", item.remote)
     if not git(root, "cat-file", "-t", start, check=False).strip() == "commit":
-        raise LLMError("远端没有这个任务的基线提交，两边可能不是同一个仓库")
+        raise PlainError("远端没有这个任务的基线提交，两边可能不是同一个仓库")
+    # 只接受约定分支上的提交，不能随便指一个版本让工位运行
+    tip = f"refs/remotes/{item.remote}/{order.branch if order.previous else order.base_branch}"
+    if git(root, "merge-base", start, tip, check=False).strip() != start:
+        raise LLMError("指定的提交不在约定的分支上")
     if tree.is_dir():
         if gitops.current_branch(tree) != order.branch:
-            raise LLMError("工位的隔离目录被占用")
+            raise PlainError("工位的隔离目录被占用")
         git(tree, "reset", "--hard", "--quiet", start)
         return
     tree.parent.mkdir(parents=True, exist_ok=True)

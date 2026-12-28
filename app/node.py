@@ -17,7 +17,7 @@ from typing import Any
 
 from . import settings
 from .cluster import (
-    TaskOrder, Workspace, check_workspace, load_workspaces, remove_workspace, run_order,
+    TaskOrder, Workspace, check_workspace, is_rework, load_workspaces, remove_workspace, run_order,
     save_workspace,
 )
 from .config import ModelSpec, build_models, runtime_dir
@@ -25,7 +25,7 @@ from .generators import (
     Generator, Request, check_generator, generate, load_generators, scratch_dir,
 )
 from .gitops import GitError
-from .llm import LLMError, complete, kill_tree
+from .llm import LLMError, PlainError, complete, kill_tree
 from .progress import load_tasks
 from .remote import session_file
 from .room import (
@@ -77,6 +77,7 @@ class Incoming:
     decided: threading.Event = field(default_factory=threading.Event)
     allowed: bool = False
     free: bool = False  # 不计入次数
+    abort: Callable[[], Any] | None = None
     proc: subprocess.Popen | None = None
 
 
@@ -142,6 +143,8 @@ class Node:
         self.share_progress = True
         self.incoming: list[Incoming] = []
         self.rejoining = False
+        self.closed = False  # 程序正在关闭
+        self.stop_rejoin = threading.Event()
         self.generation = 0              # 离开房间后，旧线程据此退出
         available = build_models() if models is None else models
         self.shared = {
@@ -231,7 +234,7 @@ class Node:
         last = self._last_room()
         if not settings.enabled("rejoin", self.home) or last.get("mode") != "host" or last["port"] != port:
             return None
-        return RoomServer(port, Room(key=last["key"]), (last["pem"].encode(), last["fingerprint"]))
+        return RoomServer(port, Room(key=last["key"], banned=last.get("banned", [])), (last["pem"].encode(), last["fingerprint"]))
 
     # ---- 断线或重启后回到房间 ----
 
@@ -253,6 +256,8 @@ class Node:
                 return
             data["shared"] = [a for a, s in self.shared.items() if s.state != "off"]
             data["limit"] = self.limit
+            if self.server:
+                data["banned"] = sorted(self.server.room.banned)
             path = self._last_file()
             path.parent.mkdir(parents=True, exist_ok=True)
             descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -273,12 +278,14 @@ class Node:
     def _rejoin_loop(self) -> None:
         """重新进房间，间隔逐渐拉长到 1 分钟。"""
         with self.lock:
-            if self.rejoining:
+            if self.rejoining or self.closed:
                 return
             self.rejoining = True
+            self.stop_rejoin.clear()
         delay = 2.0
         try:
-            while not self.client and settings.enabled("rejoin", self.home):
+            while (not self.client and not self.stop_rejoin.is_set()
+                   and settings.enabled("rejoin", self.home)):
                 last = self._last_room()
                 if not last:
                     return
@@ -287,12 +294,14 @@ class Node:
                         self.host(last["name"], last["port"], last["extra"])
                     else:
                         self.join(last["code"], last["name"], last["address"])
+                    if self.stop_rejoin.is_set():  # 正连着的时候，人点了离开或关掉了程序
+                        self.leave() if self.closed else self.quit_room()
                     return
                 except (RoomError, OSError) as exc:
                     self.problem = f"正在自动回到房间：{str(exc).splitlines()[0]}"
                     if "移出" in str(exc):
                         return
-                time.sleep(delay)
+                self.stop_rejoin.wait(delay)
                 delay = min(delay * 1.6, 60.0)
         finally:
             self.rejoining = False
@@ -326,12 +335,15 @@ class Node:
 
     def quit_room(self) -> None:
         """人主动离开：不再自动回来，自动同意也一起关掉。"""
+        self.stop_rejoin.set()
         self._last_file().unlink(missing_ok=True)
         self._reset_accept()
         self.leave()
 
     def shutdown(self) -> None:
         """关掉程序。设了自动回来就保留房间信息，否则清掉里面的钥匙。"""
+        self.closed = True
+        self.stop_rejoin.set()
         if not settings.enabled("rejoin", self.home):
             self._last_file().unlink(missing_ok=True)
         self.leave()
@@ -361,6 +373,7 @@ class Node:
     def kick(self, member: str) -> None:
         if self.client:
             self.client.call("/kick", {"member": member})
+            self._remember()
 
     def invite(self) -> str:
         if not self.server:
@@ -399,9 +412,9 @@ class Node:
 
     def _free(self) -> list[str]:
         with self.lock:
-            if self.used >= self.limit:
-                return []
-            return [a for a, s in self.shared.items() if s.state == "on" and not s.busy]
+            open_ = self.used < self.limit  # 次数用完后，工位仍然接自己那份的返工
+            return [a for a, s in self.shared.items()
+                    if s.state == "on" and not s.busy and (open_ or s.workspace)]
 
     # ---- 后台循环 ----
 
@@ -413,7 +426,7 @@ class Node:
                     {"alias": a, "family": s.family, "busy": s.busy, "done": s.done,
                      "kinds": list(s.kinds), "note": s.note, "repo": s.repo}
                     for a, s in self.shared.items()
-                    if s.state == "on" and (open_ or s.busy)
+                    if s.state == "on" and (open_ or s.busy or (s.workspace and s.done))
                 ]
             tasks = [_public(task) for task in load_tasks(3)] if self.share_progress else []
             try:
@@ -451,15 +464,26 @@ class Node:
             str(job.get("kind", "ask")),
         )
         group = settings.ACCEPT_GROUP.get(item.kind, "")
+        rework = False
+        found = self.shared.get(item.agent)
+        if item.kind == "task" and found and found.workspace:
+            try:
+                rework = is_rework(found.workspace, TaskOrder.model_validate_json(item.user))
+            except ValueError:
+                pass
+        if self.used >= self.limit and not rework:
+            self._report(client, item, "error", "对方设的次数用完了")
+            return
         with self.lock:
             shared = self.shared.get(item.agent)
             # 以本机状态为准，不相信房间转来的内容
-            if shared is None or shared.state != "on" or shared.busy or self.used >= self.limit:
+            if shared is None or shared.state != "on" or shared.busy:
                 return
             if item.kind not in shared.kinds:
                 return
             shared.busy = True
-            self.used += 1
+            item.free = rework
+            self.used += not rework
             if settings.enabled(f"accept_{group}", self.home) or (item.sender, group) in self.trusted:
                 item.allowed = True
                 item.decided.set()
@@ -498,12 +522,14 @@ class Node:
                 target=self._watch, args=(client, item, finished), daemon=True).start()
             try:
                 text = asyncio.run(self._work(client, item, shared))
-            except (LLMError, OSError, ValueError, RoomError) as exc:
+            except (LLMError, OSError, ValueError, RoomError, asyncio.CancelledError) as exc:
                 if item.state == "running":
                     item.state = "failed"
                     item.detail = " ".join(str(exc).split())[:300]
                 # 原始报错可能带本机路径，不发给对方
-                self._report(client, item, "error", "对方没能完成，原因在对方的界面里")
+                why = f"对方没能完成：{exc}" if isinstance(exc, PlainError) else \
+                    "对方没能完成，原因在对方的界面里"
+                self._report(client, item, "error", why)
             else:
                 if item.state == "running":
                     item.state = "done"
@@ -514,8 +540,8 @@ class Node:
         finally:
             with self.lock:
                 shared.busy = False
-                if not ran or item.free:
-                    self.used -= 1  # 没真正跑，或者是工位返工，不占次数
+                if not ran and not item.free:
+                    self.used -= 1  # 没真正跑，不占次数
             item.seconds = round(time.time() - item.started)
             item.system = ""
 
@@ -527,6 +553,9 @@ class Node:
             return await self.run(shared.spec, item.system, item.user, isolated=True,
                                   on_start=on_start)
         if shared.generator:
+            if shared.generator.source == "comfyui":  # 没有子进程可结束，停止时取消这个协程
+                loop, job = asyncio.get_running_loop(), asyncio.current_task()
+                item.abort = lambda: loop.call_soon_threadsafe(job.cancel)
             folder = scratch_dir()
             try:
                 path = await generate(shared.generator, Request.parse(item.user), folder,
@@ -538,7 +567,6 @@ class Node:
                 shutil.rmtree(folder, ignore_errors=True)
         assert shared.workspace
         order = TaskOrder.model_validate_json(item.user)
-        item.free = bool(order.previous)
         report = await run_order(shared.workspace, order, on_start=on_start,
                                  cancelled=lambda: item.state != "running")
         return report.model_dump_json()
@@ -578,6 +606,11 @@ class Node:
             item.state, item.allowed = state, False
             proc = item.proc
         item.decided.set()
+        if item.abort:
+            try:
+                item.abort()
+            except RuntimeError:
+                pass  # 刚好跑完了
         if proc:
             kill_tree(proc)
 

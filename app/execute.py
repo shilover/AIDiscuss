@@ -58,6 +58,10 @@ class ExecuteError(RuntimeError):
     """需要用户处理才能继续的问题，直接显示给用户。"""
 
 
+class Refused(RuntimeError):
+    """人看过改动后不同意。不自动返工，免得白花对方的额度。"""
+
+
 class NeedsHuman(RuntimeError):
     """别人写的代码要先给人看过才能运行。"""
 
@@ -279,13 +283,21 @@ async def split_session(
 
     spec = models[roles["splitter"]]
     valid_ids = {c["id"] for c in data["counterexamples"]}
+    progress.start(session, "split", _headline(data["requirement"]))
+    progress.current.stage("拆任务")
     team = usable_team(team or {}, repo, remote)
     base_prompt = _split_prompt(data, team)
     prompt, plan, problems = base_prompt, TaskPlan(), []
     for attempt in range(2):
         console.print(f"  拆任务（{spec.alias}，第 {attempt + 1} 次）")
         usage.add(SYSTEM["splitter"], prompt)
-        plan = await complete_json(spec, SYSTEM["splitter"], prompt, TaskPlan, cwd=repo)
+        step = progress.current.begin("splitter", spec.alias)
+        try:
+            plan = await complete_json(spec, SYSTEM["splitter"], prompt, TaskPlan, cwd=repo)
+        except LLMError as exc:
+            progress.current.finish("failed", str(exc))
+            raise
+        progress.current.end(step)
         problems = validate_plan(plan, repo, valid_ids, team)
         if not problems:
             break
@@ -296,6 +308,7 @@ async def split_session(
             "# 必须修正的问题\n" + "\n".join(f"- {p}" for p in problems)
         )
     if problems:
+        progress.current.finish("failed", "任务清单两次都不合格")
         raise ExecuteError("任务清单两次都不合格，没有写出文件：\n- " + "\n- ".join(problems))
 
     payload = {
@@ -312,6 +325,7 @@ async def split_session(
     _write_json(session / TASKS_FILE, payload)
     (session / APPROVAL_FILE).unlink(missing_ok=True)
     write_tasks_md(session, payload)
+    progress.current.finish("attention", "任务清单拆好了，等你确认")
     return session / TASKS_MD
 
 
@@ -370,14 +384,14 @@ def call_range(count: int) -> tuple[int, int]:
     return 2 * count + final, 2 * (MAX_REWORK + 1) * count + final
 
 
-def approve_session(session: Path, *, ask: Callable[[str], str] | None) -> bool:
+def approve_session(
+    session: Path, *, ask: Callable[[str], str] | None, by: str = "终端输入"
+) -> bool:
     """逐个回答未决问题，再确认。ask 负责取得用户输入；None 表示用户预先设了自动确认。"""
     if ask is None:
         if not settings.enabled("approve"):
             raise ExecuteError("没有打开自动确认")
         by, ask = "无人值守设置", lambda text: "yes" if "输入 yes" in text else ""
-    else:
-        by = "终端输入"
     path = session / TASKS_FILE
     if not path.is_file():
         raise ExecuteError(f"没有 {TASKS_FILE}，请先运行 split")
@@ -650,7 +664,7 @@ class Executor:
                 holder = next((t for t in self.tasks if t.id == self.state.get("holder")), None)
                 if holder and self.local(holder):
                     self.stash(holder)
-                gitops.discard(self.worktree, gitops.changed_files(self.worktree))
+                gitops.discard(self.worktree, self.changed())
         self.state["status"] = "running"
         self.save()
 
@@ -968,7 +982,7 @@ class Executor:
             raise NeedsHuman
         title = f"{task.id} {task.title}，由 {self.assignee(task)} 完成"
         if not self.confirm(title, diff):
-            raise PatchError("发起者看过改动后不同意运行")
+            raise Refused("你看过改动后不同意运行")
         info["approved"] = digest
 
     async def run_delivered(self, task: Task) -> bool | None:
@@ -982,10 +996,11 @@ class Executor:
         self.save()
         while True:
             if not ready:
-                if info.get("rounds", 0) > MAX_REWORK:
-                    return self.give_up(task, problems)
-                info["rounds"] = info.get("rounds", 0) + 1
-                info["attempts"] += 1
+                if not info.get("job"):  # 有编号说明是接着等上一次的，不算新的一轮
+                    if info.get("rounds", 0) > MAX_REWORK:
+                        return self.give_up(task, problems)
+                    info["rounds"] = info.get("rounds", 0) + 1
+                    info["attempts"] += 1
                 step = progress.current.begin(
                     f"写代码（第 {info['attempts']} 次）", self.assignee(task) or self.coder.alias)
                 try:
@@ -1008,6 +1023,9 @@ class Executor:
                 self.save()
                 try:
                     problems = await self.land(task)
+                except Refused as exc:
+                    info.pop("ready", None)
+                    return self.finish(task, [str(exc)])
                 except NeedsHuman:
                     info["status"] = "waiting"  # ready 保留，下次直接从这里继续
                     self.save()

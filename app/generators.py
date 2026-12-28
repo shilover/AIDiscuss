@@ -10,6 +10,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import time
 from collections.abc import Callable
@@ -125,9 +126,20 @@ def _from_config(item: dict[str, Any], folder: Path) -> Generator:
         raise ValueError(f"{alias} 的 suffix 不支持: {suffix}")
     if not any("{out}" in part for part in command):
         raise ValueError(f"{alias} 的 command 里要有 {{out}}，表示输出文件")
-    if any("{prompt}" in part for part in command[:1]):
-        raise ValueError(f"{alias} 的程序名不能来自描述")
+    _check_prompt(alias, command)
     return Generator(alias, kind, alias, "command", command=command, suffix=suffix, **common)
+
+
+def _check_prompt(alias: str, command: tuple[str, ...]) -> None:
+    """描述可能来自别人，不能落到会解释它的地方。"""
+    program = shutil.which(command[0]) or command[0]
+    shells = {"cmd", "powershell", "pwsh", "bash", "sh", "zsh", "fish", "wsl"}
+    risky = Path(program).stem.lower() in shells or program.lower().endswith((".bat", ".cmd"))
+    for before, part in zip(("", *command), command):
+        if "{prompt}" in part and (
+            part != "{prompt}" or risky or before == "" or before.lower() in ("-c", "-e", "-command", "/c")
+        ):
+            raise ValueError(f"{alias} 的 command 里不能这样用 {{prompt}}，请改用 {{prompt_file}} 从文件读")
 
 
 # ---------------------------------------------------------------- 生成
@@ -312,8 +324,6 @@ async def check_generator(generator: Generator, run: Any = None) -> None:
         except httpx.HTTPError as exc:
             raise LLMError(f"连不上 {generator.url}，请先启动 ComfyUI") from exc
     elif generator.source == "command":
-        import shutil
-
         if not shutil.which(generator.command[0]):
             raise LLMError(f"找不到程序 {generator.command[0]}")
 

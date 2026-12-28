@@ -345,6 +345,33 @@ def test_limit(base: Path) -> None:
         raises(RoomError, lambda: p.ask("甲", "乙"), "没有共享")
 
 
+def test_leaving_stops_rejoin(base: Path) -> None:
+    """房主不在时后台会一直重连；人点了离开，就不能再被拉回去。"""
+    with party("乙") as p:
+        p["乙"].change_settings({"rejoin": True})
+        p["甲"].shutdown()
+        wait(lambda: p["乙"].rejoining)
+        p["乙"].quit_room()
+        wait(lambda: not p["乙"].rejoining, 5)
+        assert p["乙"].client is None and not p["乙"]._last_file().exists()
+
+    # 离开的那一刻刚好连上了
+    with party("乙") as p:
+        me = p["乙"]
+        me.change_settings({"rejoin": True})
+        join, code = me.join, p.code
+        me.leave()
+
+        def slow(*args) -> None:  # noqa: ANN002
+            me.quit_room()
+            join(*args)
+
+        me.join = slow
+        me._remember({"mode": "guest", "name": "乙", "code": code, "address": ""})
+        me._rejoin_loop()
+        assert me.client is None and not me._last_file().exists()
+
+
 def test_rejoin_after_restart(base: Path) -> None:
     """两边都重启：邀请码不变，自动回来，恢复共享和自动同意。"""
     p = Party("乙")

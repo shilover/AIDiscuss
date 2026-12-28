@@ -23,6 +23,7 @@ Two transports are supported and can be mixed per model:
 | `sonnet` | **agy** | `claude-sonnet-4-6` |
 | `opus` | **agy** | `claude-opus-4-6-thinking` |
 | `gpt` | **agy** | `gpt-oss-120b-medium` |
+| `local` | Ollama etc. on this computer | see [Local models](#local-models) |
 
 > `agy` is the Antigravity CLI: one harness exposing Gemini / Claude / GPT behind a
 > `--model` switch. No separate per-vendor CLI installs are needed.
@@ -101,47 +102,105 @@ Stop after step 1 if you only want a plan.
 Accounts and keys live only in each CLI's own login state and your local `.env`, which is
 git-ignored. Leave out `.env` and `sessions/` when you share the folder.
 
-## GUI and working with friends
+## GUI
 
 ```powershell
 & $aid gui
 ```
 
-Opens a page in your browser that only this computer can reach. It shows the progress of discussions and executions (including ones started from the command line), starts discussions, and hosts or joins a room. `approve` still has to be typed in a terminal. The interface is in Chinese.
+Opens a page in your browser that only this computer can reach. Use it to start work, follow progress, approve lists, read changes written by others, pick assets, and connect with friends. Work started from the command line shows up there too. The interface is in Chinese.
 
-### Using it with friends
+## Working with friends
 
-**Only connect with people you trust or project partners.** They and the host can see the requirement and code you send, and they can use the models you share.
+**Only connect with people you trust or project partners.** They and the host can see the requirements and code you send, and they can use the models you share.
 
-1. One person hosts a room (**自己开房间**) and sends the invite code to the others.
-2. The others paste the code and join (**加入**).
-3. Anyone willing to lend a model ticks it under **共享我的模型**.
-4. Whoever starts a discussion picks `name/model` under **谁来参加**, or passes `--role skeptic=Alex/codex` on the command line.
+1. One person hosts (**自己开房间**) and sends the invite code to the others, who paste it and join (**加入**).
+2. Anyone willing to lend a model ticks it under **共享我的模型**. Nothing is shared by default.
+3. The room shows who is online, what each person shares, what is busy, and everyone's progress.
 
-The room shows who is online, how many models each person shares, which are busy, and everyone's task progress.
-
-**Connecting**: only the host has to be reachable, on TCP port 8765 by default. This is the same for two people or ten; guests never connect to each other.
+**Connecting**: only the host has to be reachable, on TCP port 8765 by default, however many people join.
 
 | Situation | What to do |
 | --- | --- |
 | Same LAN | Use the invite code as is; allow it if Windows Firewall asks the first time |
 | Different networks | The host forwards that TCP port on their router and enters their public IP before hosting, or everyone uses a virtual LAN such as Tailscale |
 
-The room ends when the host closes the GUI. A new room needs a new invite code.
+### Three ways to work together
 
-**What you lend**
+| | Basic: join the discussion | Middle: help write code | Advanced: cluster |
+| --- | --- | --- | --- |
+| What the friend does | proposes, challenges, reviews | sends back edited files | codes, runs checks and pushes a branch on their own computer |
+| What they prepare | a shared model | a shared model | a registered **workspace (工位)**: local repo, coding model, check commands, common git remote |
+| What they can reach | only the text you send | only the files in the task | the whole repository |
+| How to use it | pick under **谁来参加**, or `--role skeptic=Alex/codex` | `--team auto` or `--team Alex/codex` | same, plus `--remote origin` |
 
-- Friends can only have your model answer questions. It cannot read or write files, run commands or go online. Every time you turn sharing on, this is tested with a file containing a code word, and sharing is refused if the model can read it. These abilities cannot be turned off in `agy`, so its models cannot be shared.
-- Each request needs your approval by default. You can choose to always allow one person, for the current room only. By default at most 20 runs per room are done for others, on your quota.
-- **Unattended**: once in a room, tick **自动同意房间里所有人的请求** to stop being asked. The run limit still applies and lending stops when it is reached, so raise it first if you need more. The option turns itself off when you leave the room. Keep the GUI open and the computer awake.
-- Codex and Claude include your global instruction file (such as `~/.codex/AGENTS.md`), and others in the room can have the model repeat it; this cannot be turned off. You are warned before sharing if you have one.
+For the last two, the split step is told what each online member can do and proposes who does each task; the assignment is written in the list you approve. Tasks that do not depend on each other and touch different files run at the same time.
+
+Whoever writes the code, changes land in the initiator's isolated directory and go through the same steps: scope check -> you read the change -> check commands -> review by another vendor -> commit to a separate branch. Nothing is merged into your branch.
+
+- **You read other people's code before it runs**, because the check commands execute it on your computer.
+- **Registering a workspace amounts to letting others run code on your computer**: your model edits the repo according to their task, then your check commands run. Only do this for people you fully trust.
+- The cluster pushes branches starting with `aidiscuss/` to the common remote. Anyone who can read the remote sees them, and they may trigger its CI.
+- Room members cannot change `.git*`, hook directories or CI configuration.
+
+### What sharing exposes
+
+- Text models: no file access, commands or internet. Every time you turn sharing on, this is tested with a file containing a code word, and sharing is refused if the model can read it. These abilities cannot be turned off in `agy`, so it cannot be shared.
+- Generators: others supply only the description, size and duration. You define the command or workflow.
+- By default at most 20 runs per room are done for others. Rework in a workspace is not counted again.
+- Codex and Claude include your global instruction file (such as `~/.codex/AGENTS.md`), and others can have the model repeat it; this cannot be turned off. You are warned before sharing if you have one.
 - If the requester cancels or drops out, the running model is stopped.
 
-**What you send**
+Common secret formats are blocked before sending, but that does not replace checking yourself. Connections use TLS, and the certificate fingerprint is part of the invite code.
 
-- Using someone's model sends the requirement and related code to their computer and their model provider, and the host can see it too. Common secret formats are blocked before sending, but that does not replace checking yourself.
-- Connections use TLS, and the certificate fingerprint is part of the invite code. The code is the key to the room, so only give it to people you trust or project partners.
-- `splitter` and `coder` work directly in the repository and must be local models.
+## Unattended
+
+Each step can be set to stop asking you. **Everything is off by default.** Tick it under **无人值守** in the GUI, or run `unattended <name> on` in a terminal.
+
+| Setting | When on |
+| --- | --- |
+| `approve` | task and asset lists are approved automatically |
+| `remote_code` | code written by others is run automatically |
+| `fallback_local` | your own model takes over when a member drops out or fails |
+| `export_assets` | the first asset that passes is picked and copied into the project, never overwriting files |
+| `accept_ask` / `accept_code` / `accept_asset` / `accept_task` | requests from others to ask / edit code / generate assets / use your workspace are accepted automatically |
+| `rejoin` | returns to the room and restores sharing after a drop or restart; the invite code stays the same |
+
+The four `accept_` settings apply to the current room only and turn off when you leave or change rooms. Keep the GUI open and the computer awake. Lending stops when the run limit is reached, so raise it first for long sessions.
+
+From requirement to finished code:
+
+```powershell
+& $aid run --repo . --file requirement.md --check "npm test" --setup "npm ci" --team auto --remote origin
+```
+
+Without `approve`, it stops after splitting and waits for you.
+
+## Local models
+
+**Text**: set `LOCAL_MODEL=qwen3:8b` in `.env` (comma-separated for several; the aliases are `local`, `local2`, ...). It uses Ollama on this computer by default; for LM Studio and others set `LOCAL_BASE_URL=http://127.0.0.1:1234/v1`. `setup` detects a running Ollama.
+
+- They can discuss, review, write code (by returning edited files) and be shared.
+- Small models vary widely in quality, so no role is assigned to them automatically; set `ROLE_*` yourself.
+- Material longer than `LOCAL_CONTEXT` (16384 by default) is an error rather than being silently cut.
+
+**Images and audio**: copy `generators.example.json` to `generators.json` and edit it. ComfyUI and any local model with a command line are supported.
+
+- ComfyUI: export the workflow in API format and replace the values with `{prompt}`, `{width}`, `{height}`, `{seed}`, `{seconds}`.
+- Command line: read the description from `{prompt_file}` and write the result to `{out}`.
+
+## Making assets
+
+When Codex works on your machine, its image generation is available without extra setup.
+
+```powershell
+& $aid assets plan    --repo . -r "8 inventory icons, ink wash style"   # or --session <discussion session>
+& $aid assets approve --session <session directory>
+& $aid assets make    --session <session directory>     # --use Alex/sdxl picks a generator; --only ID --note "brighter" redoes one
+& $aid assets export  --session <session directory>     # pick in the GUI first, or with assets pick
+```
+
+The program checks size, transparency, blank images, audio duration and clipping, and retries failures up to 3 times. Whether it looks or sounds good is up to you. Check the licence of the model you use before using results commercially.
 
 ## Commands
 
@@ -152,6 +211,9 @@ The room ends when the host closes the GUI. A new room needs a new invite code.
 | `split` | split the plan into a task list, `tasks.md` |
 | `approve` | a human approves the task list in a terminal |
 | `execute` | code, check and review each task; run again to resume |
+| `run` | go from discussion to finished code |
+| `assets` | make images and audio: `plan`, `approve`, `make`, `pick`, `export`, `generators` |
+| `unattended` | show or change the unattended settings |
 | `gui` | open the GUI, which is also where rooms are |
 | `doctor` | check whether the endpoints actually used are available |
 | `models` | show the role -> model -> transport assignment |
@@ -184,7 +246,8 @@ split -> approve (human) -> per task: code -> program checks -> review by anothe
 ```
 
 - **Your working tree is untouched**: code is written in `.aidiscuss-wt/` next to the repository
-  on branch `aidiscuss/<session time>`; nothing is merged or pushed. `result.md` contains the
+  on branch `aidiscuss/<session time>`; nothing is merged, and nothing is pushed unless you use
+  a cluster with `--remote`. `result.md` contains the
   merge and cleanup commands. Change the location with `AIDISCUSS_WORKTREE_ROOT`; do not put
   it in the system temp directory.
 - **You supply the check commands**: `--check` is repeatable and all must pass after every task.
@@ -198,8 +261,8 @@ split -> approve (human) -> per task: code -> program checks -> review by anothe
 - **After an interruption or a stop**: run the same `execute` again. It checks and reviews the
   existing changes first and only then asks the model to continue. You may also fix things
   yourself in the isolated directory first; do not commit.
-- **Approval is human-only**: `approve` accepts terminal input only. Editing the list afterwards
-  requires approving again.
+- **A human approves**: in a terminal, in the GUI, or in advance with the unattended setting
+  `approve`. Editing the list afterwards requires approving again.
 - Each command may take 900 seconds by default; change it with `AIDISCUSS_CHECK_TIMEOUT`.
 
 ## Anti-hallucination design
@@ -375,6 +438,11 @@ app/
   room.py          rooms: invite codes, encrypted connections, request relay
   node.py          host, join, share models, run requests for others
   remote.py        call other members' models from discussions and reviews
+  patch.py         checks on other people's changes before they are written
+  cluster.py       workspaces for cluster mode
+  generators.py    image and audio generators
+  assets.py        asset tasks
+  settings.py      unattended settings
   gui.py           backend of the local GUI
   web/index.html   the GUI page
   setup_env.py     model probing, writes .env
@@ -383,6 +451,7 @@ evals/
   smoke_test.py    discussion smoke test, no model calls
   execute_test.py  execution tests: real temporary git repos, fake models
   room_test.py     room tests: real local encrypted connections, fake models
+  team_test.py     collaboration modes, assets and local models
 skills/
   install.ps1      install/uninstall (Windows)
   install.sh       install/uninstall (macOS / Linux)
@@ -402,6 +471,7 @@ AGENTS.md          project-level agent conventions (PowerShell 5.1, UTF-8 BOM, .
 .\.venv\Scripts\python.exe evals\smoke_test.py
 .\.venv\Scripts\python.exe evals\execute_test.py
 .\.venv\Scripts\python.exe evals\room_test.py
+.\.venv\Scripts\python.exe evals\team_test.py
 ```
 
 Model calls are mocked; it verifies orchestration, citation validation, deduplication,
@@ -415,14 +485,17 @@ takes about **40-60 minutes**.
 
 ## Known limitations
 
-- `discuss` only produces plans; `execute` runs tasks one at a time and needs a git repository
+- `discuss` only produces plans; `execute` needs a git repository, and runs tasks in parallel only when
+  room members take part
 - Model review does not replace reading the diff yourself, especially where tests are missing
 - `claude` and `agy` are wired up from their documentation; on 2026-12-28 account status on the
   development machine prevented verifying them end to end. `install.sh` has not been tested on
   macOS / Linux yet either
 - Rooms have only been tested with two separate processes on one computer, not across two machines or
   the internet; sharing `claude` is untested because of the account issue above
-- Room members can only take part in discussions and reviews; they cannot change code yet
+- ComfyUI and command-line generators have only been tested with fake programs, not with real local
+  image or music models
+- Cluster mode does not preserve changes to executable permissions
 - In one trial on a small feature, discuss + execute took 18 model calls versus 1 for a single
   agent. For small changes, a single agent is the better deal
 - Context is truncated by a character budget, so very large repos may drop relevant files

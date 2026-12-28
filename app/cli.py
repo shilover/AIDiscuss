@@ -32,6 +32,17 @@ def _setup_console() -> None:
 
 _setup_console()
 
+def _at_terminal() -> bool:
+    """有没有人在终端前。Windows 上空设备也会被 isatty 当成终端，所以要问控制台。"""
+    if not sys.stdin or not sys.stdin.isatty():
+        return False
+    if sys.platform != "win32":
+        return True
+    mode = ctypes.c_ulong()
+    handle = ctypes.windll.kernel32.GetStdHandle(-10)
+    return bool(ctypes.windll.kernel32.GetConsoleMode(ctypes.c_void_p(handle), ctypes.byref(mode)))
+
+
 app = typer.Typer(add_completion=False, help="多模型代码方案讨论与执行")
 console = Console()
 
@@ -261,7 +272,7 @@ def approve(
     """由人确认任务清单。只接受在终端里亲自输入。"""
     models = _boot()
     session = _session_dir(session)
-    if not sys.stdin.isatty():
+    if not _at_terminal():
         console.print("[red]approve 必须由人在终端窗口里运行，不能由脚本或 AI 代为确认。[/red]")
         console.print("Windows 上请用 PowerShell 或 cmd 窗口，不要用 Git Bash。")
         raise typer.Exit(code=2)
@@ -380,7 +391,7 @@ def _execute(models: dict, session: Path, role: list[str], allow_same_family: bo
         execute_session(
             session, models=models, roles=roles, usage=usage,
             allow_same_family=allow_same_family, team=team, client=client,
-            confirm=_show_diff if sys.stdin.isatty() else None,
+            confirm=_show_diff if _at_terminal() else None,
         ),
         retry_hint="修好后重新运行同一条 execute 命令，会从断点继续。",
     )
@@ -541,7 +552,7 @@ def assets_approve(session: Path = typer.Option(..., "--session", "-s")) -> None
     _boot()
     session = _session_dir(session)
     auto = settings.enabled("approve")
-    if not auto and not sys.stdin.isatty():
+    if not auto and not _at_terminal():
         console.print("[red]要由人在终端窗口里确认，不能由脚本或 AI 代为确认。[/red]")
         raise typer.Exit(code=2)
     if (session / ASSETS_MD).is_file():
@@ -639,7 +650,7 @@ def unattended(
         console.print("[red]用法: unattended <设置名> on|off[/red]")
         raise typer.Exit(code=2)
     if value == "on":
-        if not sys.stdin.isatty():
+        if not _at_terminal():
             console.print("[red]要由人在终端窗口里打开，不能由脚本或 AI 代劳。[/red]")
             raise typer.Exit(code=2)
         console.print(f"{settings.OPTIONS[name]}。输入 yes 打开: ", end="", markup=False)

@@ -22,7 +22,7 @@ import ssl
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -200,12 +200,13 @@ class Job:
 class Room:
     """房间的全部状态。所有方法线程安全；clock 可替换，方便测试超时。"""
 
-    def __init__(self, clock: Callable[[], float] = time.monotonic, key: str = "") -> None:
+    def __init__(self, clock: Callable[[], float] = time.monotonic, key: str = "",
+                 banned: Iterable[str] = ()) -> None:
         self.key = key or _b64(secrets.token_bytes(16))
         self.clock = clock
         self.members: dict[str, Member] = {}
         self.jobs: dict[str, Job] = {}
-        self.banned: set[str] = set()
+        self.banned: set[str] = set(banned)
         self.closed = False
         self.cond = threading.Condition()
 

@@ -23,8 +23,11 @@ class GitError(RuntimeError):
 def git(cwd: Path, *args: str, check: bool = True) -> str:
     # 文件名里的 [ ] * 按字面处理；check-ignore 不支持这个选项
     literal = [] if args[0] == "check-ignore" else ["--literal-pathspecs"]
+    # 暂存、取回这类操作不触发钩子：钩子可能调用工作目录里刚写入、还没人看过的脚本
+    hooks = [] if args[0] in ("commit", "push", "worktree", "config") else [
+        "-c", f"core.hooksPath={os.devnull}"]
     argv = [
-        "git", *literal,
+        "git", *literal, *hooks,
         "-c", "core.quotepath=false", "-c", "core.longpaths=true", *args,
     ]
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0")

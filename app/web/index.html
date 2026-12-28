@@ -41,6 +41,15 @@ button:disabled { opacity: .5; cursor: default; }
 :focus-visible { outline: 2px solid var(--main); outline-offset: 2px; }
 .top { margin-top: 14px; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 340px; overflow: auto; font: 13px/1.5 Consolas, Menlo, monospace; background: var(--bg); padding: 10px; border-radius: 6px; margin: 10px 0 0; }
+textarea.low { min-height: 52px; font-family: Consolas, Menlo, monospace; font-size: 13px; }
+dialog { width: min(940px, 94vw); max-height: 90vh; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; }
+dialog::backdrop { background: rgb(0 0 0 / .5); }
+dialog pre { max-height: 56vh; }
+.shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; margin-top: 8px; }
+.shot { border: 1px solid var(--line); border-radius: 8px; padding: 8px; min-width: 0; }
+.shot.on { border-color: var(--main); outline: 1px solid var(--main); }
+.shot img { display: block; width: 100%; height: 170px; object-fit: contain; background: repeating-conic-gradient(#8884 0 25%, transparent 0 50%) 0 0 / 18px 18px; }
+.shot audio { width: 100%; }
 ul.steps { list-style: none; margin: 4px 0 8px; padding: 0; font-size: 14px; }
 ul.steps li { display: flex; gap: 8px; padding: 1px 0; }
 ul.steps .mark { width: 1.2em; text-align: center; flex: none; }
@@ -90,32 +99,56 @@ summary { cursor: pointer; }
       <div class="box">
         <p class="dim">共享后，房间里的人可以请你的模型回答，用的是你的额度。它们读不到你的文件，打开时会先实测一次。</p>
         <div id="agents"></div>
+        <details class="top"><summary>登记工位（让伙伴把任务派到我的电脑上）</summary>
+          <p class="dim">我的模型会在单独的目录里改代码，跑我填的检查命令，再推送到共用的 git 远端。这相当于让对方在你的电脑上运行代码，只对完全信任的伙伴开放。</p>
+          <label for="wsRepo">仓库的完整路径</label><input id="wsRepo" autocomplete="off">
+          <label for="wsName">工位名（小写字母、数字、横线）</label><input id="wsName" maxlength="20" autocomplete="off">
+          <label for="wsCoder">用哪个模型写代码</label><select id="wsCoder"></select>
+          <label for="wsChecks">检查命令，一行一条</label><textarea id="wsChecks" class="low"></textarea>
+          <label for="wsSetup">准备命令，一行一条，可不填</label><textarea id="wsSetup" class="low"></textarea>
+          <label for="wsRemote">共用的 git 远端名</label><input id="wsRemote" value="origin" autocomplete="off">
+          <div class="row top"><button id="wsAdd">登记</button></div>
+        </details>
         <div class="row top"><label class="inline" for="limit">这次最多帮别人跑</label><input id="limit" class="short" inputmode="numeric"><span>次</span><span class="dim" id="used"></span></div>
-        <div class="row" id="autoRow"><label class="inline"><input type="checkbox" id="auto">自动同意房间里所有人的请求（无人值守）</label></div>
         <div class="row"><label class="inline"><input type="checkbox" id="shareProgress">让房间里的人看到我的任务标题和进度</label></div>
       </div>
+    </section>
+    <section>
+      <h2>无人值守</h2>
+      <div class="box"><p class="dim">打开的步骤不再问你。自动同意只在当前房间有效，离开后自动关掉。</p><div id="options"></div></div>
     </section>
     <section id="history" hidden><h2>帮别人跑过的</h2><div class="box" id="historyList"></div></section>
   </div>
   <div class="col">
     <section>
-      <h2>新讨论</h2>
+      <h2>新任务</h2>
       <div class="box">
+        <label for="mode">做什么</label>
+        <select id="mode"><option value="discuss">只讨论，出方案</option><option value="all">讨论并写好代码</option><option value="assets">制作图片和音频</option></select>
         <label for="text">需求</label><textarea id="text"></textarea>
         <label for="repo">代码文件夹的完整路径</label><input id="repo" autocomplete="off">
-        <details class="top"><summary>谁来参加</summary><div id="roles"></div></details>
+        <div id="allFields" hidden>
+          <label for="checks">检查命令，一行一条，例如 npm test。它们决定代码算不算做好</label><textarea id="checks" class="low"></textarea>
+          <label for="setup">准备命令，一行一条，例如 npm ci，可不填</label><textarea id="setup" class="low"></textarea>
+          <div class="row top"><label class="inline"><input type="checkbox" id="team">把任务分给房间里能写代码的人</label></div>
+          <div id="remoteRow" hidden><label for="remote">共用的 git 远端名，用于派给别人的工位；不填则对方只回传文件</label><input id="remote" autocomplete="off" placeholder="origin"></div>
+        </div>
+        <details class="top" id="rolesBox"><summary>谁来参加讨论</summary><div id="roles"></div></details>
         <p class="warn" id="remoteNote" hidden></p>
-        <div class="row top"><button class="main" id="discuss">开始讨论</button></div>
+        <div class="row top"><button class="main" id="start">开始</button></div>
       </div>
     </section>
     <section><h2>我的任务</h2><div class="box" id="tasks"></div></section>
     <section id="others" hidden><h2>其他人的任务</h2><div class="box" id="otherTasks"></div></section>
   </div>
 </main>
+<dialog id="dialog"><div class="row"><h2 class="grow" id="dialogTitle"></h2><button id="dialogClose">关闭</button></div><div id="dialogBody"></div></dialog>
 <script nonce="{{nonce}}">
 "use strict";
 const $ = id => document.getElementById(id);
 const token = location.hash.slice(1);
+const KIND = {ask: "回答", code: "改代码", image: "生成图片", audio: "生成音频", task: "在我的仓库里完成任务"};
+const CAN = {ask: "回答", code: "改代码", image: "图片", audio: "音频", task: "工位"};
 const ROLE = {architect: "架构", implementer: "实现", skeptic: "挑错", tester: "测试", judge: "裁决", host: "主持", scout: "选文件", reviewer: "验收", splitter: "拆任务"};
 const STATUS = {running: "进行中", done: "完成", attention: "需要你处理", failed: "已停止"};
 const JOB = {running: "正在跑", done: "完成", failed: "失败", refused: "已拒绝", cancelled: "对方取消了"};
@@ -158,45 +191,103 @@ function taskView(task, mine) {
   const details = el("details", {open: opened.has(key) ? opened.get(key) : task.status === "running"},
     el("summary", {}, task.title, " ", el("span", {className: tone || "dim", textContent: `${STATUS[task.status] || ""} · ${time(Math.max(0, elapsed))}`})),
     task.message ? el("div", {className: "dim", textContent: task.message}) : "", ...body,
-    mine ? el("button", {textContent: "打开结果", on: e => act(e.target, "open", {session: task.session})}) : "");
+    mine ? el("div", {className: "row"}, ...(task.actions || []).map(a => ACTION[a](task)),
+      el("button", {textContent: "打开结果", on: e => act(e.target, "open", {session: task.session})})) : "");
   details.addEventListener("toggle", () => opened.set(key, details.open));
   return el("div", {className: "item"}, details);
 }
 const opened = new Map();
+const ACTION = {
+  plan: t => el("button", {className: "main", textContent: "看清单并确认", on: () => showPlan(t)}),
+  code: t => el("button", {className: "main", textContent: "看别人写的改动", on: () => showCode(t)}),
+  assets: t => el("button", {className: "main", textContent: "挑选素材", on: () => showAssets(t)}),
+  continue: t => el("button", {textContent: "继续", on: e => act(e.target, "continue", {session: t.session})}),
+};
+function popup(title, ...body) {
+  $("dialogTitle").textContent = title; $("dialogBody").replaceChildren(...body);
+  if (!$("dialog").open) $("dialog").showModal();
+}
+const failed = error => { $("notice").textContent = error.message; $("dialog").close(); };
+async function showPlan(task) {
+  try {
+    const plan = await call("plan", {session: task.session});
+    const boxes = plan.questions.map(q => el("div", {}, el("label", {textContent: q}), el("input", {placeholder: "不填则由写代码的模型按最小改动判断"})));
+    popup("确认清单", el("pre", {textContent: plan.text}), ...boxes,
+      el("div", {className: "row top"}, el("button", {className: "main", textContent: "确认并开始", on: async e => {
+        if (await act(e.target, "approve", {session: task.session, digest: plan.digest, answers: boxes.map(b => b.lastChild.value)})) $("dialog").close();
+      }})));
+  } catch (error) { failed(error); }
+}
+async function showCode(task) {
+  try {
+    const {items} = await call("diff", {session: task.session});
+    popup("别人写的改动", el("p", {className: "warn", textContent: "同意后，检查命令会在你的电脑上运行这些代码。"}),
+      ...items.map(i => el("div", {}, el("strong", {textContent: i.task}), el("pre", {textContent: i.text}))),
+      el("div", {className: "row top"}, el("button", {className: "main", textContent: "同意运行", on: async e => {
+        if (await act(e.target, "approve-code", {session: task.session, approved: Object.fromEntries(items.map(i => [i.task, i.sha256]))})) $("dialog").close();
+      }})));
+  } catch (error) { failed(error); }
+}
+const MIME = {png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", wav: "audio/wav", mp3: "audio/mpeg", ogg: "audio/ogg", flac: "audio/flac"};
+async function mediaUrl(session, name) {
+  const {data} = await call("asset-file", {session, name});
+  return URL.createObjectURL(new Blob([Uint8Array.from(atob(data), c => c.charCodeAt(0))], {type: MIME[name.split(".").pop()]}));
+}
+async function showAssets(task) {
+  try {
+    const view = await call("assets", {session: task.session}), session = task.session;
+    const again = () => showAssets(task);
+    popup("挑选素材", el("p", {className: "dim", textContent: view.style}), ...view.items.map(item => {
+      const note = el("input", {placeholder: "哪里要改，例如：颜色再亮一点"});
+      return el("div", {className: "item"}, el("strong", {textContent: item.id}), el("span", {className: "dim", textContent: `　${item.purpose}　→ ${item.target}`}),
+        item.problem ? el("div", {className: "bad", textContent: item.problem}) : "",
+        el("div", {className: "shots"}, ...item.files.map(f => {
+          const media = el(item.kind === "image" ? "img" : "audio", item.kind === "image" ? {alt: item.purpose || item.id} : {controls: true});
+          mediaUrl(session, f.name).then(url => { media.src = url; }).catch(() => {});
+          const on = item.chosen === f.name;
+          return el("div", {className: "shot" + (on ? " on" : "")}, media, el("div", {className: "dim", textContent: [f.by, f.remark].filter(Boolean).join("；")}),
+            el("button", {textContent: on ? "已选" : "选这个", on: async e => { if (await act(e.target, "asset-pick", {session, item: item.id, name: on ? "" : f.name})) again(); }}));
+        })),
+        el("div", {className: "row top"}, el("span", {className: "grow"}, note), el("button", {textContent: "重做", on: async e => {
+          if (await act(e.target, "asset-redo", {session, item: item.id, note: note.value})) $("dialog").close(); }})));
+    }), el("div", {className: "row top"}, el("button", {className: "main", textContent: "把选中的复制进项目", on: async e => {
+      const out = await act(e.target, "asset-export", {session}); if (out) { $("exportNote").textContent = out.lines.join("；"); } }}), el("span", {id: "exportNote", className: "dim grow"})));
+  } catch (error) { failed(error); }
+}
 
 function render(s) {
   const room = s.room, members = room.members, me = room.me;
   const online = members.filter(m => m.online);
-  $("summary").textContent = room.active ? `${online.length} 人在线，共享 ${online.reduce((n, m) => n + m.agents.length, 0)} 个模型` : "没有联机";
+  $("summary").textContent = room.active ? `${online.length} 人在线，共享 ${online.reduce((n, m) => n + m.agents.length, 0)} 项` : "没有联机";
   $("outside").hidden = room.active; $("inside").hidden = !room.active; $("inviteBox").hidden = !room.host;
   $("members").replaceChildren(
     room.problem ? el("div", {className: "bad", textContent: room.problem}) : "",
     ...members.map(m => el("div", {className: "item"}, el("div", {className: "row"},
       el("span", {className: "grow"}, el("strong", {textContent: m.name}),
         el("span", {className: "dim", textContent: [m.host ? " 房主" : "", m.id === me ? " 你" : ""].join("")})),
-      el("span", {className: m.online ? "good" : "dim", textContent: m.online ? `在线 · ${m.agents.length} 个模型` : "离线"}),
+      el("span", {className: m.online ? "good" : "dim", textContent: m.online ? `在线 · 共享 ${m.agents.length} 项` : "离线"}),
       room.host && m.id !== me ? el("button", {textContent: "移出", on: e => confirm(`把 ${m.name} 移出房间？`) && act(e.target, "kick", {member: m.id})}) : ""),
-      ...m.agents.map(a => el("div", {className: "dim", textContent: `${a.alias}：${a.busy ? "忙" : "空闲"}，帮人跑过 ${a.done} 次`})))));
+      ...m.agents.map(a => el("div", {className: "dim", title: a.note, textContent: `${a.alias}（${a.kinds.map(k => CAN[k]).join("、")}）：${a.busy ? "忙" : "空闲"}，帮人跑过 ${a.done} 次`})))));
   if (!room.active && room.problem) $("notice").textContent = room.problem;
 
-  const waiting = s.incoming.filter(j => j.state === "waiting" && !s.auto_accept && !s.trusted.includes(j.sender));
+  const waiting = s.incoming.filter(j => j.state === "waiting" && !j.decided);
   $("requests").hidden = !waiting.length;
   document.title = waiting.length ? `(${waiting.length}) AIDiscuss` : "AIDiscuss";
   $("requestList").replaceChildren(...waiting.map(j => {
     const box = el("pre", {hidden: true});
     return el("div", {className: "item"},
-      el("div", {textContent: `${j.from} 想用你的 ${j.agent}${j.role ? "做" + roleName(j.role) : ""}`}),
+      el("div", {textContent: `${j.from} 想用你的 ${j.agent} ${KIND[j.kind] || ""}${j.kind === "ask" && j.role ? "（" + roleName(j.role) + "）" : ""}`}),
       el("div", {className: "dim", textContent: `${j.title}　材料 ${j.size} 字`}),
       el("div", {className: "row top"},
         el("button", {className: "main", textContent: "同意", on: e => act(e.target, "decide", {job: j.id, choice: "once"})}),
-        el("button", {textContent: "以后都同意", title: "只在这次房间里有效", on: e => act(e.target, "decide", {job: j.id, choice: "always"})}),
+        el("button", {textContent: "这类都同意", title: "只对这个人、这类请求，只在这次房间里有效", on: e => act(e.target, "decide", {job: j.id, choice: "always"})}),
         el("button", {textContent: "拒绝", on: e => act(e.target, "decide", {job: j.id, choice: "refuse"})}),
         el("button", {textContent: "看内容", on: async () => { box.textContent = (await call("material", {job: j.id})).text; box.hidden = !box.hidden; }})), box);
   }));
   const past = s.incoming.filter(j => j.state !== "waiting");
   $("history").hidden = !past.length;
   $("historyList").replaceChildren(...past.slice(0, 10).map(j => el("div", {className: "item row"},
-    el("span", {className: "grow", textContent: `${j.from}：${j.agent}${j.role ? " " + roleName(j.role) : ""}`}),
+    el("span", {className: "grow", textContent: `${j.from}：${j.agent} ${KIND[j.kind] || ""}`}),
     el("span", {className: j.state === "failed" ? "bad" : "dim", title: j.detail, textContent: `${JOB[j.state] || ""} · ${time(j.seconds)}`}),
     j.state === "running" ? el("button", {textContent: "停止", on: e => act(e.target, "decide", {job: j.id, choice: "stop"})}) : "",
     j.detail ? el("div", {className: "dim", textContent: j.detail}) : "")));
@@ -207,21 +298,30 @@ function render(s) {
       if (box.checked && a.notes && !confirm(`对方能让 ${a.alias} 复述你的全局说明文件：\n${a.notes}\n\n只要房间里都是信任的人或项目伙伴，就可以继续。`)) { box.checked = false; return; }
       act(box, "share", {alias: a.alias, on: box.checked});
     });
-    return el("div", {className: "item"}, el("label", {className: "inline"}, box, el("span", {className: "grow", textContent: a.alias}),
+    return el("div", {className: "item"}, el("label", {className: "inline"}, box, el("span", {className: "grow", textContent: a.alias}, el("span", {className: "dim", textContent: `　${a.note || a.kinds.map(k => CAN[k]).join("、")}`})),
       el("span", {className: "dim", textContent: {testing: "正在实测", on: a.busy ? "正在帮别人跑" : "已共享", off: ""}[a.state]})),
-      a.error ? el("div", {className: "bad", textContent: a.error}) : "");
-  }) : [el("div", {textContent: "没有可以共享的模型，请先运行 setup。"})]));
+      a.error ? el("div", {className: "bad", textContent: a.error}) : "",
+      a.kinds.includes("task") && a.state === "off" ? el("button", {textContent: "删除工位", on: e => confirm(`删除工位 ${a.alias}？不会动仓库。`) && act(e.target, "workspace-remove", {name: a.alias})}) : "");
+  }) : [el("div", {textContent: "没有可以共享的模型，请先运行 setup。"})]), s.config_problem ? el("div", {className: "bad", textContent: s.config_problem}) : "");
   if (document.activeElement !== $("limit")) $("limit").value = s.limit;
   $("used").textContent = `已用 ${s.used} 次`;
   $("shareProgress").checked = s.share_progress;
-  $("autoRow").hidden = !room.active; $("auto").checked = s.auto_accept;
+  $("options").replaceChildren(...Object.entries(s.options).map(([name, text]) => {
+    const box = el("input", {type: "checkbox", checked: s.settings[name], disabled: name.startsWith("accept_") && !room.active});
+    box.addEventListener("change", () => {
+      if (box.checked && !confirm(`${text}\n\n打开后这一步不再问你。${WARN[name] || ""}`)) { box.checked = false; return; }
+      act(box, "settings", {name, on: box.checked});
+    });
+    return el("div", {className: "row"}, el("label", {className: "inline"}, box, el("span", {textContent: text})));
+  }));
+  if ($("wsCoder").options.length !== s.writers.length) $("wsCoder").replaceChildren(...s.writers.map(w => el("option", {value: w, textContent: w})));
 
   $("tasks").replaceChildren(...(s.tasks.length ? s.tasks.map(t => taskView(t, true)) : [el("div", {className: "dim", textContent: "还没有任务。在命令行里跑的讨论和执行也会显示在这里。"})]));
   const others = members.filter(m => m.id !== me && m.tasks.length);
   $("others").hidden = !others.length;
   $("otherTasks").replaceChildren(...others.map(m => el("div", {className: "item"}, el("strong", {textContent: m.name}), ...m.tasks.map(t => taskView(t, false)))));
 
-  const remote = online.filter(m => m.id !== me).flatMap(m => m.agents.map(a => `${m.name}/${a.alias}`));
+  const remote = online.filter(m => m.id !== me).flatMap(m => m.agents.filter(a => a.kinds.includes("ask")).map(a => `${m.name}/${a.alias}`));
   const options = [...s.models, ...remote];
   if ($("roles").dataset.options !== options.join("\n")) {
     const chosen = pickedRoles();
@@ -251,7 +351,14 @@ async function refresh() {
     if (text !== last || state.tasks.some(t => t.status === "running")) { last = text; render(state); }
   } catch { lost = true; $("notice").textContent = "界面程序已经关闭，请重新运行 gui。"; }
 }
-const saved = ["name", "extra", "port", "repo", "address"];
+const WARN = {
+  remote_code: "房间里都是信任的人或项目伙伴时才打开。",
+  accept_code: "", accept_ask: "", accept_asset: "",
+  accept_task: "这相当于让房间里的人随时在你的电脑上运行代码。",
+  export_assets: "不会覆盖已有文件。",
+  rejoin: "房间钥匙会保存在这台电脑上，邀请码在重开后继续有效。",
+};
+const saved = ["name", "extra", "port", "repo", "address", "checks", "setup", "remote", "mode"];
 for (const id of saved) { $(id).value = localStorage.getItem(id) || $(id).value; $(id).addEventListener("change", () => localStorage.setItem(id, $(id).value)); }
 $("host").addEventListener("click", e => act(e.target, "host", {name: $("name").value, port: $("port").value, extra: $("extra").value}));
 $("join").addEventListener("click", async e => { if (await act(e.target, "join", {name: $("name").value, code: $("code").value, address: $("address").value})) $("code").value = ""; });
@@ -262,13 +369,21 @@ $("copy").addEventListener("click", async e => {
   catch { $("inviteText").hidden = false; $("inviteText").value = data.code; $("inviteText").select(); }
 });
 $("limit").addEventListener("change", () => act(null, "limit", {limit: $("limit").value}));
-$("auto").addEventListener("change", () => {
-  const box = $("auto");
-  if (box.checked && !confirm(`房间里的任何人都能直接用你共享的模型，不再问你，最多 ${$("limit").value} 次。\n\n只在房间里都是信任的人或项目伙伴时打开。离开房间后会自动关掉。`)) { box.checked = false; return; }
-  act(box, "auto", {on: box.checked});
-});
+function fields() {
+  const mode = $("mode").value;
+  $("allFields").hidden = mode !== "all"; $("rolesBox").hidden = mode === "assets"; $("remoteRow").hidden = !$("team").checked;
+  if (mode === "assets") $("remoteNote").hidden = true; else remoteNote();
+}
+$("mode").addEventListener("change", fields); $("team").addEventListener("change", fields); fields();
+$("dialogClose").addEventListener("click", () => $("dialog").close());
+$("wsAdd").addEventListener("click", async e => { if (await act(e.target, "workspace", {name: $("wsName").value, repo: $("wsRepo").value, coder: $("wsCoder").value, checks: $("wsChecks").value, setup: $("wsSetup").value, remote: $("wsRemote").value})) { $("wsName").value = ""; $("wsRepo").value = ""; } });
 $("shareProgress").addEventListener("change", () => act(null, "progress", {on: $("shareProgress").checked}));
-$("discuss").addEventListener("click", async e => { if (await act(e.target, "discuss", {text: $("text").value, repo: $("repo").value, roles: pickedRoles()})) $("text").value = ""; });
+$("start").addEventListener("click", async e => {
+  const mode = $("mode").value;
+  if (mode === "all" && !$("checks").value.trim() && !confirm("没有检查命令，代码只能靠另一个模型验收，可靠性低很多。仍然继续？")) return;
+  if (await act(e.target, "start", {mode, text: $("text").value, repo: $("repo").value, roles: mode === "assets" ? {} : pickedRoles(),
+    checks: $("checks").value, setup: $("setup").value, team: $("team").checked, remote: $("remote").value})) $("text").value = "";
+});
 $("quit").addEventListener("click", () => confirm("退出后会离开房间，正在跑的讨论不受影响。") && call("quit").finally(refresh));
 refresh(); setInterval(refresh, 1500);
 </script>

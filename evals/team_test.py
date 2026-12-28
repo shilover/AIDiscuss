@@ -67,6 +67,9 @@ def test_patch_rules(base: Path) -> None:
     raises(PatchError, lambda: patch.check({"link/x.py": b"x"}, {"link/x.py"}, tree), "链接")
     patch.apply({"src/a.py": b"1\n2\n", "deep/er/n.txt": b"n\n"}, tree)
     assert (tree / "src/a.py").read_bytes() == b"1\r\n2\r\n", "保持原来的换行符"
+    os.link(tree / "src/a.py", base / "另一份.py")  # 硬链接的另一端不能跟着变
+    patch.apply({"src/a.py": b"new\n"}, tree)
+    assert (base / "另一份.py").read_bytes() == b"1\r\n2\r\n" and len(list((tree / "src").iterdir())) == 1
     twice = CodePatch(files=[{"path": "./a"}, {"path": "a"}])
     raises(PatchError, lambda: patch.to_changes(twice), "两次")
     assert patch.load(patch.dump({"a": b"\0\xff", "b": None})) == {"a": b"\0\xff", "b": None}
@@ -169,9 +172,16 @@ def test_code_waits_for_human(base: Path) -> None:
 def test_code_refused_by_human(base: Path) -> None:
     def body(t: Team) -> None:
         assert t.execute(lambda title, diff: False) == "blocked"
-        assert "不同意" in t.case.result
+        assert "不同意" in t.case.result and len(t.asked) == 1, "不同意就停下，不再让对方跑"
 
     _with(Team(base, "refused", [{**TASK1, "assignee": "乙/codex"}], [_answer([ADD])] * 3), body)
+
+
+def test_empty_input_is_not_a_terminal(base: Path) -> None:
+    code = "import app.cli as c; print(c._at_terminal())"
+    out = subprocess.run([sys.executable, "-c", code], stdin=subprocess.DEVNULL, capture_output=True,
+                         encoding="utf-8", cwd=Path(__file__).resolve().parent.parent)
+    assert out.stdout.strip() == "False", out.stdout + out.stderr
 
 
 def test_approved_in_gui(base: Path) -> None:
@@ -323,6 +333,46 @@ def test_cluster_rework_same_place(base: Path) -> None:
         assert c.execute() == "done", c.case.result
         assert c.order == ["乙", "乙"] and c.party["乙"].used == 1, "返工不另占次数"
         assert "半成品" not in c.case.git("show", c.case.state["branch"] + ":src/calc.py")
+    finally:
+        c.party.close()
+
+
+def test_no_hooks_before_human_looks(base: Path) -> None:
+    def body(t: Team) -> None:
+        marker = base / "钩子跑了"
+        hook = t.case.top / ".git/hooks/post-index-change"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text(f"#!/bin/sh\ntouch '{marker.as_posix()}'\n", "utf-8", newline="\n")
+        hook.chmod(0o755)
+        t.case.git("add", "-A")  # 确认钩子本身有效
+        (t.case.top / "other.txt").touch()
+        t.case.git("update-index", "--refresh")
+        assert t.execute(None) == "waiting"
+        marker.unlink(missing_ok=True)
+        assert t.execute(None) == "waiting" and not marker.exists()
+
+    _with(Team(base, "hooks", [{**TASK1, "assignee": "乙/codex"}], [_answer([ADD])]), body)
+
+
+def test_rework_allowed_after_limit(base: Path) -> None:
+    def work(who: str, n: int, user: str, cwd: Path) -> None:
+        (cwd / "src/calc.py").write_text(GOOD_ADD + ("# 半成品\n" if n == 1 else ""), "utf-8")
+
+    c = _cluster(base, "limit", [T_YI], work)
+    c.party["乙"].limit = 1
+
+    def review(n: int, user: str) -> dict:
+        report = passing(user)
+        if n == 1:
+            report.update(verdict="changes", issues=[
+                {"text": "删掉半成品", "evidence": ["src/calc.py:3"], "severity": "blocking"}])
+        return report
+
+    c.case.review = review
+    try:
+        c.split()
+        assert c.execute() == "done", c.case.result
+        assert c.party["乙"].used == 1
     finally:
         c.party.close()
 
@@ -512,6 +562,10 @@ def test_assets_flow(base: Path) -> None:
     assert "颜色亮一点" in seen[-1][1]
     again = assets.view(session)["items"][0]
     assert len(again["files"]) == 1 and not again["chosen"]
+    # 重做失败时保留原来的
+    broken = _producer([LLMError("坏了")] * 3, seen)
+    assert asyncio.run(assets.make_assets(session, FAKE, produce=broken, only="coin")) == "attention"
+    assert assets.view(session)["items"][0]["files"] == again["files"]
 
 
 def test_assets_switch_generator_and_audio(base: Path) -> None:
@@ -575,7 +629,10 @@ def test_command_generator(base: Path) -> None:
     evil = 'a" & calc {out} $(x)'
     path = asyncio.run(generate(item, Request(evil), base / "out"))
     assert path.read_bytes().decode() == evil * 2, "描述原样传入，不会被解释"
-    config = base / "generators.json"
+    for bad in (["cmd", "/c", "{prompt}", "{out}"], ["python", "-c", "{prompt}", "{out}"],
+                ["python", "x.py", "--text={prompt}", "{out}"], ["{prompt}", "{out}"], ["run.bat", "{prompt}", "{out}"]):
+        row = {"name": "a", "kind": "audio", "command": bad}
+        raises(ValueError, lambda r=row: generators._from_config(r, base), "prompt_file")
     for row, text in (({"name": "A!", "kind": "audio", "command": ["x", "{out}"]}, "name"),
                       ({"name": "a", "kind": "audio", "command": ["x"]}, "{out}"),
                       ({"name": "a", "kind": "video", "command": ["x", "{out}"]}, "kind"),

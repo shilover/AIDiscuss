@@ -108,6 +108,8 @@ def request_for(plan: AssetPlan, item: AssetItem, note: str = "", seed: int = 0)
 async def plan_assets(
     session: Path, repo: Path, text: str, *, spec: ModelSpec, generators: dict[str, Generator]
 ) -> Path:
+    from .orchestrator import _headline
+
     if not generators:
         raise ExecuteError("没有可用的生成器。Codex 能用时自带生图，其他的写进 generators.json")
     kinds = {g.kind for g in generators.values()}
@@ -115,22 +117,30 @@ async def plan_assets(
     base = "\n".join(["# 需求", text, "", "# 可用的生成器", listing, "",
                       "# 项目目录树", repo_tree(repo, max_entries=200)])
     prompt, plan, problems = base, AssetPlan(), []
+    progress.start(session, "assets", _headline(text))
+    progress.current.stage("列素材清单")
     for attempt in range(2):
         console.print(f"  列素材清单（{spec.alias}，第 {attempt + 1} 次）")
-        plan = await complete_json(spec, SYSTEM["art"], prompt, AssetPlan)
+        step = progress.current.begin("素材清单", spec.alias)
+        try:
+            plan = await complete_json(spec, SYSTEM["art"], prompt, AssetPlan)
+        except LLMError as exc:
+            progress.current.finish("failed", str(exc))
+            raise
+        progress.current.end(step)
         problems = validate_assets(plan, kinds)
         if not problems:
             break
         prompt = f"{base}\n\n# 上一次的结果\n{plan.model_dump_json()}\n\n# 必须修正的问题\n" + "\n".join(
             f"- {p}" for p in problems)
     if problems:
+        progress.current.finish("failed", "素材清单两次都不合格")
         raise ExecuteError("素材清单两次都不合格：\n- " + "\n- ".join(problems))
-    from .orchestrator import _headline
-
     _write_json(session / ASSETS_FILE, {
         "title": _headline(text), "repo": str(repo), **plan.model_dump()})
     (session / APPROVAL_FILE).unlink(missing_ok=True)
     write_assets_md(session)
+    progress.current.finish("attention", "素材清单列好了，等你确认")
     return session / ASSETS_MD
 
 
@@ -299,27 +309,29 @@ async def make_assets(
                 if only and item.id != only:
                     continue
                 info = state["items"].setdefault(item.id, {"files": [], "chosen": "", "problem": ""})
-                have = 0 if only else sum(not f.get("replaced") for f in info["files"])
-                if only:
-                    for file in info["files"]:
-                        file["replaced"] = True
-                    info["chosen"] = ""
+                current = [f for f in info["files"] if not f.get("replaced")]
+                old = current if only else []  # 新的做好了才换掉旧的
+                have = 0 if only else len(current)
                 usable = [g for g in generators.values() if g.kind == item.kind]
                 usable.sort(key=lambda g: g.alias != prefer)  # 指定的排前面，其他的作备用
                 for _ in range(item.variants - have):
                     jobs.append(_make_one(session, folder, plan, item, info, state, usable, queues,
-                                          note if only else "", produce))
+                                          note if only else "", produce, old))
             if only and not jobs:
                 raise ExecuteError(f"清单里没有 {only}")
             await asyncio.gather(*jobs)
         except BaseException as exc:
             progress.current.finish("failed", str(exc) or "已停止")
             raise
-        missing = [i.id for i in plan.items if not state["items"].get(i.id, {}).get("files")]
+        good = {name: [f for f in info["files"] if not f.get("replaced")]
+                for name, info in state["items"].items()}
+        missing = [i.id for i in plan.items if not good.get(i.id)]
+        if only and state["items"][only]["problem"]:
+            progress.current.finish("attention", f"{only} 重做没有成功，保留原来的")
+            return "attention"
         if settings.enabled("export_assets") and not missing:
-            for info in state["items"].values():
-                info["chosen"] = info["chosen"] or next(
-                    f["name"] for f in info["files"] if not f.get("replaced"))
+            for name, info in state["items"].items():
+                info["chosen"] = info["chosen"] or good[name][0]["name"]
             _write_json(session / STATE_FILE, state)
             export_assets(session)
             progress.current.finish("done", "已生成并复制进项目")
@@ -332,7 +344,7 @@ async def make_assets(
 async def _make_one(
     session: Path, folder: Path, plan: AssetPlan, item: AssetItem, info: dict[str, Any],
     state: dict[str, Any], usable: list[Generator], queues: dict[str, asyncio.Semaphore],
-    note: str, produce: Callable[..., Any],
+    note: str, produce: Callable[..., Any], old: list[dict[str, Any]],
 ) -> None:
     if not usable:
         info["problem"] = f"没有能做 {item.kind} 的生成器"
@@ -363,6 +375,10 @@ async def _make_one(
                 usable = usable[1:] + usable[:1]
                 continue
             progress.current.end(step, note=remark)
+            for file in old:
+                file["replaced"] = True
+                if info["chosen"] == file["name"]:
+                    info["chosen"] = ""
             info["files"].append({"name": name, "raw": raw.name, "by": generator.alias, "remark": remark,
                                   "prompt": request.prompt, "seconds": round(time.time() - started)})
             info["problem"] = ""
