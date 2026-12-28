@@ -19,6 +19,11 @@
 | `start` | 同 `discuss`，但后台运行并立即返回（skill 包装层提供） |
 | `doctor` | 真实调用每个端点，检查是否可用 |
 | `models` | 查看角色  模型  传输的分配 |
+| `setup` | 实测本机可用的模型，分配角色并写入 `.env`（`--dry-run` 只看） |
+| `split` | 拆任务：`--session`、`--check`（可重复）、`--setup`（可重复）、`--no-check` |
+| `approve` | **由用户本人**在终端里确认：`--session` |
+| `execute` | 写代码并验收：`--session`、`--allow-same-family`；重复运行即续跑 |
+| `start execute` | 后台运行 `execute` |
 | `config` | 打印 skill 解析到的项目根、解释器与配置文件路径（排障用） |
 
 `discuss` 参数：
@@ -43,6 +48,11 @@
 | tester | deepseek | 测试用例与通过标准 |
 | host | deepseek | 判断收敛、提点未解决分歧 |
 | judge | claude | 分歧裁决、反例判定、最终方案 |
+| splitter | claude | 拆任务 |
+| coder | deepseek | 写代码（dsh / codex / claude 命令行） |
+| reviewer | claude | 验收，要和 coder 不同厂家 |
+
+以上是全部可用时的默认值，实际以 `models` 的输出为准。
 
 设计要点：提案方（claude/deepseek）与审查方（gemini）来自不同模型族，避免自我认同；
 Gemini 只做窄任务、不做裁决。
@@ -52,6 +62,7 @@ Gemini 只做窄任务、不做裁决。
 | 别名 | 通道 | 说明 |
 | --- | --- | --- |
 | `claude` | Claude Code CLI | `claude -p` |
+| `codex` | Codex CLI | `codex exec`，会自动找桌面版自带的程序 |
 | `deepseek` | dsh | `@deepseek-ai/dsh --profile headless` |
 | `gemini` | agy | Antigravity，默认 `gemini-3.8-flash-high` |
 | `sonnet` | agy | `claude-sonnet-4-6` |
@@ -71,7 +82,7 @@ ROLE_SKEPTIC=gpt          # 改用 agy 的 GPT
 
 ## 输出产物
 
-写入 `<out>/`（默认 `D:\UEProject\AIDiscuss\sessions\<时间>_<需求摘要>\`）：
+写入 `<out>/`（默认 `<项目根>\sessions\<时间>_<需求摘要>\`，项目根用 `config` 子命令查看）：
 
 | 文件 | 内容 |
 | --- | --- |
@@ -115,7 +126,7 @@ ROLE_SKEPTIC=gpt          # 改用 agy 的 GPT
 
 ## 已知限制
 
-- 只出方案，不自动改代码。
+- `discuss` 只出方案；`execute` 串行执行，只在独立分支里改代码。
 - 上下文按字符预算截断，超大仓库可能漏掉相关文件（见 `app/context.py` 的 `budget_chars`）。
 - `skeptic` 反例去重按文本归一化，语义相同但措辞不同的反例不会合并。
 - 走 CLI 时无法控制 `temperature`。
@@ -126,8 +137,9 @@ ROLE_SKEPTIC=gpt          # 改用 agy 的 GPT
 | 现象 | 处理 |
 | --- | --- |
 | `doctor` 报 `找不到命令` | 确认对应 CLI 在 PATH；`agy` 会自动找 `~/.gemini\bin` |
-| 缺少 API Key | 检查 `D:\UEProject\AIDiscuss\.env`，或把 `*_TRANSPORT` 改成 `cli` |
+| 缺少 API Key | 检查 `<项目根>\.env`，或把 `*_TRANSPORT` 改成 `cli` |
 | 角色配置引用了未知模型 | `.env` 里 `ROLE_*` 只能填上表中的别名 |
+| 账号受限 / 需要验证 / 没登录 | 请用户自己处理账号，之后运行 `setup` |
 | 讨论超时/中断 | 看 `<out>\run.err.log`；把原文交给用户，别反复重试 |
 | 中文乱码 | CLI 入口已强制 UTF-8；仍乱码时设 `NO_COLOR=1` 并用 `-Encoding UTF8` 读文件 |
 

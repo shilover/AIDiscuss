@@ -1,0 +1,3 @@
+# 换行符固定，避免在 Windows 上克隆后 bash 跑不了
+*.sh text eol=lf
+*.cmd text eol=crlf

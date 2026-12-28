@@ -6,9 +6,12 @@ aidiscuss.ps1  AIDiscuss 多模型代码方案讨论器的 skill 包装器。
   aidiscuss.ps1 doctor
   aidiscuss.ps1 models
   aidiscuss.ps1 discuss --repo <仓库> --file <需求.md> --rounds 2 --out <目录>
+  aidiscuss.ps1 split   --session <会话目录> --check "npm test"
   aidiscuss.ps1 start   --repo <仓库> --file <需求.md> --rounds 2 --out <目录>
+  aidiscuss.ps1 start execute --session <会话目录>
 
-start = 后台运行 discuss 并立即返回，避免 agent 的命令超时。
+start = 后台运行并立即返回，避免 agent 的命令超时。默认运行 discuss，
+        写成 start execute 则运行 execute。
 
 注意：本脚本故意不使用 param 块。--repo / --out 这类 CLI 参数如果交给
 PowerShell 参数绑定，会被当成 -repo / -out 解析（-out 还会和 -OutVariable
@@ -43,7 +46,6 @@ function Resolve-ProjectRoot {
     if ($env:AIDISCUSS_HOME) { $candidates += $env:AIDISCUSS_HOME }
     if ($Conf['project']) { $candidates += $Conf['project'] }
     $candidates += (Join-Path $PSScriptRoot '..\..\..')
-    $candidates += 'D:\UEProject\AIDiscuss'
     $candidates += (Join-Path $HOME 'AIDiscuss')
 
     foreach ($candidate in $candidates) {
@@ -95,28 +97,33 @@ if ($Command -eq 'config') {
 function Invoke-Aidiscuss {
     param([string[]]$Arguments)
 
-    Push-Location -LiteralPath $projectRoot
-    try {
-        & $python '-m' 'app.cli' @Arguments
-        $code = $LASTEXITCODE
-    }
-    finally {
-        Pop-Location
-    }
-    exit $code
+    # 用 PYTHONPATH 定位程序而不切换目录，这样用户给的相对路径按当前目录解析。
+    # -P：不把当前目录放进模块搜索路径，否则目标项目里的 app 目录会顶掉本程序
+    $env:PYTHONPATH = $projectRoot
+    # PS 5.1 在 Stop 模式下会把 stderr 输出当成异常，成败只看退出码
+    $ErrorActionPreference = 'Continue'
+    & $python '-P' '-m' 'app.cli' @Arguments
+    exit $LASTEXITCODE
 }
 
 if ($Command -ne 'start') {
     Invoke-Aidiscuss -Arguments (@($Command) + $Rest)
 }
 
-# ---- start：后台运行 discuss ----
-$outDir = Get-OptionValue -Arguments $Rest -Name '--out'
+# ---- start：后台运行 discuss 或 execute ----
+$job = 'discuss'
+if ($Rest.Count -gt 0 -and @('discuss', 'execute') -contains $Rest[0]) {
+    $job = [string]$Rest[0]
+    $Rest = @($Rest | Select-Object -Skip 1)
+}
+if ($job -eq 'execute') { $dirOption = '--session' } else { $dirOption = '--out' }
+$outDir = Get-OptionValue -Arguments $Rest -Name $dirOption
 if (-not $outDir) {
-    throw 'aidiscuss start: 必须用 --out <目录> 指定输出目录（后台运行需要先知道产物位置）。'
+    throw "aidiscuss start ${job}: 必须用 $dirOption <目录>（后台运行需要先知道产物位置）。"
 }
 
-$outDir = [System.IO.Path]::GetFullPath($outDir)
+# 不用 GetFullPath：它按进程启动目录解析，和 PowerShell 的当前目录可能不同
+$outDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($outDir)
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 $stdoutLog = Join-Path $outDir 'run.out.log'
 $stderrLog = Join-Path $outDir 'run.err.log'
@@ -124,14 +131,14 @@ $stderrLog = Join-Path $outDir 'run.err.log'
 $shell = (Get-Command pwsh -ErrorAction SilentlyContinue)
 if (-not $shell) { $shell = Get-Command powershell -ErrorAction Stop }
 
-$childArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath, 'discuss') + $Rest
+$childArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath, $job) + $Rest
 $quoted = foreach ($a in $childArgs) {
     if ($a -match '[\s"]') { '"' + ($a -replace '"', '\"') + '"' } else { $a }
 }
 
 $proc = Start-Process -FilePath $shell.Source `
     -ArgumentList ($quoted -join ' ') `
-    -WorkingDirectory $projectRoot `
+    -WorkingDirectory (Get-Location).ProviderPath `
     -RedirectStandardOutput $stdoutLog `
     -RedirectStandardError $stderrLog `
     -WindowStyle Hidden `

@@ -4,7 +4,8 @@
 
 A multi-model design-discussion tool. Given a single feature change in a project, it
 organizes several AI roles to discuss it against the **real code**, then produces a
-reviewable, actionable implementation plan.
+reviewable, actionable implementation plan. Once you approve it, one model can write the
+code while a model from a different vendor reviews it.
 
 Two transports are supported and can be mixed per model:
 
@@ -16,6 +17,7 @@ Two transports are supported and can be mixed per model:
 | Alias | Channel | Notes |
 | --- | --- | --- |
 | `claude` | Claude Code CLI | `claude -p` |
+| `codex` | Codex CLI | `codex exec`; falls back to the binary bundled with the Codex desktop app |
 | `deepseek` | dsh | `@deepseek-ai/dsh` |
 | `gemini` | **agy** | Antigravity, defaults to `gemini-3.8-flash-high` |
 | `sonnet` | **agy** | `claude-sonnet-4-6` |
@@ -24,6 +26,9 @@ Two transports are supported and can be mixed per model:
 
 > `agy` is the Antigravity CLI: one harness exposing Gemini / Claude / GPT behind a
 > `--model` switch. No separate per-vendor CLI installs are needed.
+
+You do not need all of them: **one working model is enough to run**, and two or more vendors
+are what make the cross-checking worthwhile.
 
 ## Roles
 
@@ -36,12 +41,16 @@ Two transports are supported and can be mixed per model:
 | tester | deepseek | test cases and pass criteria |
 | host | deepseek | decide convergence, surface unresolved disagreements |
 | judge | claude | adjudicate disagreements, rule on counterexamples, final plan |
+| splitter | claude | split the plan into tasks (`split`) |
+| coder | deepseek | write code (`execute`); must be the dsh, codex or claude CLI |
+| reviewer | claude | review code (`execute`); must be a different vendor from the coder |
 
 Design intent: **proposers (claude/deepseek) and the reviewer (gemini) come from different
 model families**, which avoids self-agreement; Gemini only does narrow work and never
 adjudicates.
 
-Role assignment can be overridden in `.env`:
+These are the defaults when every model is available. `setup` reassigns roles to the models
+that actually work on your machine and writes them to `.env`; you can also edit it by hand:
 
 ```
 ROLE_ARCHITECT=sonnet     # use agy's Claude
@@ -51,21 +60,56 @@ ROLE_SKEPTIC=gpt          # use agy's GPT
 
 ## Quick start
 
-```powershell
-cd D:\UEProject\AIDiscuss
+Requirements: Python 3.11+, git, and at least one of `claude`, `codex`, `dsh`, `agy` logged in.
+The repository can live in any directory.
 
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt   # .venv already exists
-.\.venv\Scripts\python.exe -m app.cli doctor                    # check endpoints
-.\.venv\Scripts\python.exe -m app.cli discuss `
-  --repo D:\path\to\project `
-  --file requirement_demo.md
+```powershell
+# Windows, from this repository
+powershell -ExecutionPolicy Bypass -File skills\install.ps1
 ```
+
+```bash
+# macOS / Linux
+bash skills/install.sh
+```
+
+The installer creates `.venv`, installs dependencies, registers the skill, then probes which
+models work and assigns roles. Re-run it after changing machine, directory or account.
+
+Then, from any directory:
+
+```powershell
+$aid = "$HOME\.agents\skills\aidiscuss\scripts\aidiscuss.cmd"   # macOS / Linux: aidiscuss.sh next to it
+
+& $aid discuss --repo . --file requirement.md   # 1. discuss; prints the session directory
+& $aid split   --session <session> --check "npm test" --setup "npm ci"   # 2. split into tasks
+& $aid approve --session <session>              # 3. read it, then type yes
+& $aid execute --session <session>              # 4. code, check, review
+```
+
+Stop after step 1 if you only want a plan.
+
+### Different machine, different accounts
+
+| Situation | What to do |
+| --- | --- |
+| Changed account, or a model stopped working | `setup` calls every model for real and reassigns roles; `--dry-run` only shows the result |
+| CLI installed somewhere unusual | set the full path in `.env`: `CLAUDE_PATH`, `CODEX_PATH`, `DSH_PATH`, `AGY_PATH` |
+| API key but no CLI | put the key in `.env` and run `setup`; it can discuss and review but not write code |
+| Only one vendor | discussions work; add `--allow-same-family` to `execute`, with less reliable review |
+
+Accounts and keys live only in each CLI's own login state and your local `.env`, which is
+git-ignored. Leave out `.env` and `sessions/` when you share the folder.
 
 ## Commands
 
 | Command | Description |
 | --- | --- |
+| `setup` | probe the models on this machine, assign roles, write `.env` |
 | `discuss` | run a discussion and produce the plan |
+| `split` | split the plan into a task list, `tasks.md` |
+| `approve` | a human approves the task list in a terminal |
+| `execute` | code, check and review each task; run again to resume |
 | `doctor` | check whether the endpoints actually used are available |
 | `models` | show the role -> model -> transport assignment |
 
@@ -88,6 +132,32 @@ round 2+: cross-examination -> host judges convergence
 verdict (judge) -> render Markdown plan -> persist to disk
 ```
 
+### Execution phase
+
+```
+split -> approve (human) -> per task: code -> program checks -> review by another vendor -> commit to its own branch
+                                        ^-- rework on failure, at most twice, then it stops for you
+```
+
+- **Your working tree is untouched**: code is written in `.aidiscuss-wt/` next to the repository
+  on branch `aidiscuss/<session time>`; nothing is merged or pushed. `result.md` contains the
+  merge and cleanup commands. Change the location with `AIDISCUSS_WORKTREE_ROOT`; do not put
+  it in the system temp directory.
+- **You supply the check commands**: `--check` is repeatable and all must pass after every task.
+  They run directly on your machine, and models cannot add or change them. They also run once
+  before any change; if they already fail, execution does not start.
+- **Uncommitted files are absent from the isolated directory**: prepare dependencies with
+  `--setup "npm ci"`, or use `{repo}` to point at the original repository, for example
+  `--check "{repo}\.venv\Scripts\python.exe -m pytest"`.
+- **Decided by the program, not by a model**: whether edits stay within the listed files, whether
+  checks pass, and whether the model committed on its own.
+- **After an interruption or a stop**: run the same `execute` again. It checks and reviews the
+  existing changes first and only then asks the model to continue. You may also fix things
+  yourself in the isolated directory first; do not commit.
+- **Approval is human-only**: `approve` accepts terminal input only. Editing the list afterwards
+  requires approving again.
+- Each command may take 900 seconds by default; change it with `AIDISCUSS_CHECK_TIMEOUT`.
+
 ## Anti-hallucination design
 
 - Every claim must cite a `file:line`; **the system verifies that both the file and the line exist**
@@ -98,13 +168,17 @@ verdict (judge) -> render Markdown plan -> persist to disk
 
 ## CLI transport differences
 
-| | claude | dsh | agy |
-| --- | --- | --- | --- |
-| prompt delivery | stdin | temp file | temp file + `-p` |
-| system prompt | `--append-system-prompt` | folded into the body | folded into the body |
-| result location | JSON `result` | stdout | JSON `response` |
-| model selection | default | default | `--model` |
-| length limit | none | none | none |
+| | claude | codex | dsh | agy |
+| --- | --- | --- | --- | --- |
+| prompt delivery | stdin | stdin | temp file | temp file + `-p` |
+| system prompt | `--append-system-prompt` | folded into the body | folded into the body | folded into the body |
+| result location | JSON `result` | file given by `-o` | stdout | JSON `response` |
+| model selection | default | `CODEX_MODEL`, else Codex's own config | default | `--model` |
+| read-only (discuss, review) | write tools disabled | `-s read-only` | `DSH_PERMISSION_MODE=read-only` | `--mode plan` |
+| writing code | `acceptEdits` | `-s workspace-write` | `workspace-write` | not supported |
+
+During discussions CLIs run in an empty temp directory and see only the context pack, so they
+do not pick up an unrelated `AGENTS.md`.
 
 ### Two traps worth knowing
 
@@ -130,6 +204,9 @@ Each discussion writes to `sessions/<timestamp>_<requirement-slug>/`:
 | `context.md` | the code context pack used for this run |
 | `judgment.json` | raw verdict output |
 | `meta.json` | requirement and repository info |
+| `tasks.md` / `tasks.json` | task list from `split`; the former is for reading, the latter is what runs |
+| `result.md` | execution result: verdict per task, open problems, merge and cleanup commands |
+| `execute/` | diff, check output and raw review for every attempt |
 
 ## Requirement documents
 
@@ -160,10 +237,14 @@ powershell -ExecutionPolicy Bypass -File skills\install.ps1              # insta
 powershell -ExecutionPolicy Bypass -File skills\install.ps1 -Uninstall   # uninstall
 ```
 
+On macOS / Linux use `bash skills/install.sh` and `bash skills/install.sh --uninstall`.
+
 The installer will:
 
-1. write `skills/aidiscuss/runtime.conf` (project root and interpreter path)
-2. create junctions at `~/.agents/skills/aidiscuss` and `~/.claude/skills/aidiscuss`
+1. create `.venv` if missing and install dependencies
+2. write `skills/aidiscuss/runtime.conf` (project root and interpreter path)
+3. run `setup` to probe models (skip with `-SkipSetup` / `--skip-setup`)
+4. create junctions at `~/.agents/skills/aidiscuss` and `~/.claude/skills/aidiscuss`
    pointing back at this repository's skill source directory
 
 Because they are junctions, any edit under `skills/aidiscuss/` takes effect immediately with
@@ -199,6 +280,8 @@ Wrapper subcommands:
 | `config` | print the resolved project root, interpreter and config path (for debugging) |
 | `discuss` | run a discussion in the foreground |
 | `start` | run a discussion in the background and return immediately (requires `--out`) |
+| `start execute` | run `execute` in the background (requires `--session`); logs go to the session directory |
+| `setup` / `split` / `approve` / `execute` | see "Commands" above |
 
 ### Why `start`
 
@@ -213,7 +296,9 @@ timeout. `start` puts it in the background and returns immediately:
 
 | Symptom | Fix |
 | --- | --- |
-| project root not found | set `AIDISCUSS_HOME`, or re-run `install.ps1` to refresh `runtime.conf` |
+| project root not found, or the project was moved | re-run the installer, or set `AIDISCUSS_HOME` |
+| account restricted, needs verification or not logged in | fix it by running that CLI on its own, then run `setup` |
+| checks fail before any change | the isolated directory lacks dependencies; use `--setup`, or `{repo}` to reach the original environment |
 | `agy` not found | the project automatically tries `~/.gemini\bin\agy.exe`, usually nothing to do |
 | one role keeps failing | change its `ROLE_*` alias in `.env` |
 | discussion aborted | read `<out>\run.err.log` and report the raw error; do not retry blindly |
@@ -240,11 +325,16 @@ app/
   prompts.py       role system prompts
   context.py       directory tree / retrieval / snippet reading / citation validation
   orchestrator.py  discussion orchestration
+  execute.py       split, approve, implement, review
+  gitops.py        isolated worktree and change-scope checks
+  setup_env.py     model probing, writes .env
   render.py        Markdown + HTML plan rendering
 evals/
-  smoke_test.py    end-to-end smoke test that needs no model calls
+  smoke_test.py    discussion smoke test, no model calls
+  execute_test.py  execution tests: real temporary git repos, fake models
 skills/
-  install.ps1      install/uninstall the skill into each agent's skill directory
+  install.ps1      install/uninstall (Windows)
+  install.sh       install/uninstall (macOS / Linux)
   aidiscuss/
     SKILL.md       Agent Skill entry
     reference.md   options, roles, artifacts, troubleshooting
@@ -259,6 +349,7 @@ AGENTS.md          project-level agent conventions (PowerShell 5.1, UTF-8 BOM, .
 
 ```powershell
 .\.venv\Scripts\python.exe evals\smoke_test.py
+.\.venv\Scripts\python.exe evals\execute_test.py
 ```
 
 Model calls are mocked; it verifies orchestration, citation validation, deduplication,
@@ -266,13 +357,19 @@ rendering and persistence end to end without spending any quota.
 
 ## Performance
 
-Over CLI transports a single call takes roughly 20-90 seconds (startup and exploration
+Over CLI transports a single discussion call takes roughly 20-90 seconds (startup and exploration
 overhead). Four roles run in parallel within a round, so a full `--rounds 3` discussion
 takes about **40-60 minutes**.
 
 ## Known limitations
 
-- Produces plans only; it never edits code
+- `discuss` only produces plans; `execute` runs tasks one at a time and needs a git repository
+- Model review does not replace reading the diff yourself, especially where tests are missing
+- `claude` and `agy` are wired up from their documentation; on 2026-12-28 account status on the
+  development machine prevented verifying them end to end. `install.sh` has not been tested on
+  macOS / Linux yet either
+- In one trial on a small feature, discuss + execute took 18 model calls versus 1 for a single
+  agent. For small changes, a single agent is the better deal
 - Context is truncated by a character budget, so very large repos may drop relevant files
   (tune `budget_chars` in `context.py`)
 - Counterexamples are deduplicated across rounds by normalized text; **semantically identical

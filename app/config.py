@@ -28,6 +28,7 @@ class ModelSpec:
     """一个可调用的模型端点（本地 CLI 或云端 API）。"""
 
     alias: str
+    family: str = ""                 # 模型厂家：写代码与验收要求不同厂家
     transport: str = "api"           # api | cli
     provider: str = ""               # anthropic | openai_compat | gemini
     model: str = ""
@@ -41,7 +42,8 @@ class ModelSpec:
     cli_prompt_mode: str = "stdin"   # stdin | arg | file
     cli_prompt_flag: str = ""        # 例如 -p；空则位置传参
     cli_system_flag: str = ""        # 例如 --append-system-prompt
-    cli_output_mode: str = "text"    # text | json_result
+    cli_output_mode: str = "text"    # text | json_result | file
+    cli_output_flag: str = ""        # file 模式下指定结果文件的参数，例如 -o
     cli_result_field: str = "result"  # json_result 模式下取哪个字段
     cli_model_flag: str = ""          # 例如 --model
     cli_model: str = ""               # 传给 cli_model_flag 的值
@@ -52,6 +54,11 @@ class ModelSpec:
     )
     cli_timeout: int = 900
     cli_extra: tuple[str, ...] = field(default_factory=tuple)
+    cli_stdin_arg: str = ""          # stdin 模式下放在末尾的占位参数，例如 codex 的 -
+    cli_env: tuple[tuple[str, str], ...] = ()        # 只读调用附加的环境变量
+    # 可写调用（execute 的实现者）。cli_write_command 为空表示不支持写代码。
+    cli_write_command: tuple[str, ...] = ()
+    cli_write_env: tuple[tuple[str, str], ...] = ()
 
     @property
     def api_key(self) -> str:
@@ -61,6 +68,11 @@ class ModelSpec:
     def is_cli(self) -> bool:
         return self.transport == "cli"
 
+    @property
+    def can_write(self) -> bool:
+        """能否在指定目录里改文件（execute 的 coder 需要）。"""
+        return self.is_cli and bool(self.cli_write_command)
+
     def cli_available(self) -> bool:
         """检查 CLI 可执行文件是否在 PATH 上。"""
         if not self.is_cli or not self.cli_command:
@@ -69,24 +81,31 @@ class ModelSpec:
 
     def describe(self) -> str:
         if self.is_cli:
-            return " ".join(self.cli_command)
+            # 经 node 启动的显示脚本路径，否则看不出是哪个工具
+            named = [p for p in self.cli_command[:2] if Path(p).stem.lower() != "node"]
+            return named[0] if named else ""
         return f"{self.provider}:{self.model}"
 
 
-def _claude_cli() -> ModelSpec:
-    return ModelSpec(
-        alias="claude",
-        transport="cli",
-        cli_command=("claude", "-p", "--output-format", "json"),
-        cli_prompt_mode="stdin",
-        cli_system_flag="--append-system-prompt",
-        cli_output_mode="json_result",
-        cli_timeout=900,
-    )
+def _codex_candidates() -> list[Path]:
+    """Codex 桌面版自带的命令行。目录名是一串会随更新变化的字符，取最新的。"""
+    base = os.environ.get("LOCALAPPDATA")
+    if not base:
+        return []
+    found: list[tuple[float, Path]] = []
+    for exe in Path(base).glob("OpenAI/Codex/bin/*/codex.exe"):
+        try:
+            found.append((exe.stat().st_mtime, exe))
+        except OSError:
+            continue
+    return [exe for _, exe in sorted(found, reverse=True)]
 
 
 def resolve_cli(name: str) -> str:
-    """在 PATH 与几个已知安装位置里找可执行文件。"""
+    """找可执行文件：<名字>_PATH 环境变量 -> PATH -> 几个已知安装位置。"""
+    override = _env(f"{name.upper()}_PATH").strip()
+    if override:
+        return str(Path(override).expanduser())
     found = shutil.which(name)
     if found:
         return found
@@ -97,15 +116,59 @@ def resolve_cli(name: str) -> str:
         home / ".local" / "bin" / f"{name}.exe",
         home / ".local" / "bin" / name,
     ]
+    if name == "codex":
+        candidates += _codex_candidates()
+        candidates.append(Path("/Applications/Codex.app/Contents/Resources/codex"))
     for cand in candidates:
         if cand.is_file():
             return str(cand)
     return name
 
 
+def _claude_cli() -> ModelSpec:
+    exe = resolve_cli("claude")
+    return ModelSpec(
+        alias="claude",
+        family="anthropic",
+        transport="cli",
+        # 显式禁掉写工具：目标机器上的 Claude 设置可能默认放行编辑
+        cli_command=(
+            exe, "-p",
+            "--disallowedTools", "Edit,Write,NotebookEdit,Bash,PowerShell",
+            "--output-format", "json",
+        ),
+        cli_write_command=(
+            exe, "-p", "--permission-mode", "acceptEdits", "--output-format", "json",
+        ),
+        cli_prompt_mode="stdin",
+        cli_system_flag="--append-system-prompt",
+        cli_output_mode="json_result",
+        cli_timeout=900,
+    )
+
+
+def _codex_cli() -> ModelSpec:
+    exe = resolve_cli("codex")
+    common = (exe, "exec", "--ephemeral", "--skip-git-repo-check")
+    return ModelSpec(
+        alias="codex",
+        family="openai",
+        transport="cli",
+        cli_command=common + ("-s", "read-only"),
+        cli_write_command=common + ("-s", "workspace-write"),
+        cli_prompt_mode="stdin",
+        cli_stdin_arg="-",
+        cli_output_mode="file",
+        cli_output_flag="-o",
+        cli_model_flag="-m",
+        cli_model=_env("CODEX_MODEL"),
+        cli_timeout=900,
+    )
+
+
 def npm_node_entry(cmd_name: str, package: str, rel: str) -> list[str] | None:
     """npm 全局安装的 .cmd 包装在 Windows 上不可靠，改走 node 入口脚本。"""
-    exe = shutil.which(cmd_name)
+    exe = shutil.which(resolve_cli(cmd_name))
     if not exe:
         return None
     script = Path(exe).parent / "node_modules" / package / rel
@@ -117,11 +180,17 @@ def npm_node_entry(cmd_name: str, package: str, rel: str) -> list[str] | None:
 
 def _deepseek_cli() -> ModelSpec:
     # dsh 不读 stdin，且命令行长度受限；改为把 prompt 写文件让它自己读
-    base = npm_node_entry("dsh", "@deepseek-ai/dsh", "lib/bin.js") or ["dsh"]
+    base = npm_node_entry("dsh", "@deepseek-ai/dsh", "lib/bin.js") or [resolve_cli("dsh")]
+    command = tuple(base) + ("--profile", "headless")
     return ModelSpec(
         alias="deepseek",
+        family="deepseek",
         transport="cli",
-        cli_command=tuple(base) + ("--profile", "headless"),
+        cli_command=command,
+        cli_write_command=command,
+        # dsh 默认可写启动目录，两种调用都显式指定，不受用户环境变量影响
+        cli_env=(("DSH_PERMISSION_MODE", "read-only"),),
+        cli_write_env=(("DSH_PERMISSION_MODE", "workspace-write"),),
         cli_prompt_mode="file",
         cli_system_flag="",
         cli_output_mode="text",
@@ -132,6 +201,7 @@ def _deepseek_cli() -> ModelSpec:
 def _claude_api() -> ModelSpec:
     return ModelSpec(
         alias="claude",
+        family="anthropic",
         transport="api",
         provider="anthropic",
         model=_env("CLAUDE_MODEL", "claude-sonnet-4-5"),
@@ -144,6 +214,7 @@ def _claude_api() -> ModelSpec:
 def _deepseek_api() -> ModelSpec:
     return ModelSpec(
         alias="deepseek",
+        family="deepseek",
         transport="api",
         provider="openai_compat",
         model=_env("DEEPSEEK_MODEL", "deepseek-chat"),
@@ -157,6 +228,7 @@ def _deepseek_api() -> ModelSpec:
 def _gemini_api() -> ModelSpec:
     return ModelSpec(
         alias="gemini",
+        family="google",
         transport="api",
         provider="gemini",
         model=_env("GEMINI_MODEL", "gemini-2.5-flash"),
@@ -167,7 +239,9 @@ def _gemini_api() -> ModelSpec:
     )
 
 
-def _agy_spec(alias: str, default_model: str, model_env: str) -> ModelSpec:
+def _agy_spec(
+    alias: str, family: str, default_model: str, model_env: str
+) -> ModelSpec:
     """agy = Antigravity CLI，一个 harness 里同时提供 Gemini / Claude / GPT。
 
     - 不读 stdin，所以 prompt 走临时文件
@@ -177,6 +251,7 @@ def _agy_spec(alias: str, default_model: str, model_env: str) -> ModelSpec:
     """
     return ModelSpec(
         alias=alias,
+        family=family,
         transport="cli",
         cli_command=(
             resolve_cli("agy"),
@@ -196,24 +271,25 @@ def _agy_spec(alias: str, default_model: str, model_env: str) -> ModelSpec:
 
 
 def _gemini_cli() -> ModelSpec:
-    return _agy_spec("gemini", "gemini-3.8-flash-high", "GEMINI_MODEL")
+    return _agy_spec("gemini", "google", "gemini-3.8-flash-high", "GEMINI_MODEL")
 
 
 def _sonnet_cli() -> ModelSpec:
-    return _agy_spec("sonnet", "claude-sonnet-4-6", "SONNET_MODEL")
+    return _agy_spec("sonnet", "anthropic", "claude-sonnet-4-6", "SONNET_MODEL")
 
 
 def _opus_cli() -> ModelSpec:
-    return _agy_spec("opus", "claude-opus-4-6-thinking", "OPUS_MODEL")
+    return _agy_spec("opus", "anthropic", "claude-opus-4-6-thinking", "OPUS_MODEL")
 
 
 def _gpt_cli() -> ModelSpec:
-    return _agy_spec("gpt", "gpt-oss-120b-medium", "GPT_MODEL")
+    return _agy_spec("gpt", "openai", "gpt-oss-120b-medium", "GPT_MODEL")
 
 
 _AVAILABLE = {
     ("claude", "cli"): _claude_cli,
     ("claude", "api"): _claude_api,
+    ("codex", "cli"): _codex_cli,
     ("deepseek", "cli"): _deepseek_cli,
     ("deepseek", "api"): _deepseek_api,
     ("gemini", "cli"): _gemini_cli,
@@ -223,9 +299,10 @@ _AVAILABLE = {
     ("gemini", "api"): _gemini_api,
 }
 
-# 默认传输方式：本机已装 claude 与 dsh，gemini 未装 CLI
+# 默认传输方式。哪些真能用因人而异，由 `setup` 实测后写进 .env
 _DEFAULT_TRANSPORT = {
     "claude": "cli",
+    "codex": "cli",
     "deepseek": "cli",
     "gemini": "cli",
     "sonnet": "cli",
@@ -260,3 +337,77 @@ _DEFAULT_ROLES = {
 def build_roles() -> dict[str, str]:
     """必须在 load_dotenv 之后调用。"""
     return {name: _env(f"ROLE_{name.upper()}", alias) for name, alias in _DEFAULT_ROLES.items()}
+
+
+# 执行阶段的角色单独放：discuss 会检查 build_roles() 里的每个角色，
+# 混在一起的话，执行角色不可用也会让讨论启动不了。
+_DEFAULT_EXEC_ROLES = {
+    "splitter": "claude",
+    "coder": "deepseek",
+    "reviewer": "claude",
+}
+
+
+def build_exec_roles() -> dict[str, str]:
+    """必须在 load_dotenv 之后调用。"""
+    return {
+        name: _env(f"ROLE_{name.upper()}", alias)
+        for name, alias in _DEFAULT_EXEC_ROLES.items()
+    }
+
+
+def suggest_roles(available: dict[str, ModelSpec]) -> dict[str, str]:
+    """按这台机器实际可用的模型分配角色。
+
+    原则：挑错的和提方案的不同厂家，验收的和写代码的不同厂家；
+    只有一家可用时退化为全部用它，由调用方提示用户。
+    """
+    if not available:
+        return {}
+
+    def pick(order: list[str], avoid: set[str] = frozenset()) -> str | None:
+        for alias in order:
+            if alias in available and available[alias].family not in avoid:
+                return alias
+        return None
+
+    def family(alias: str) -> str:
+        return available[alias].family
+
+    worker = pick(["deepseek", "gemini", "gpt", "codex", "sonnet", "claude", "opus"])
+    assert worker is not None
+    skeptic = (
+        pick(
+            ["gemini", "codex", "gpt", "claude", "sonnet", "opus", "deepseek"],
+            {family(worker)},
+        )
+        or worker
+    )
+    # 有第三家就让它裁决；没有则与挑错方同源，宁可多认反例也不漏问题
+    third = pick(
+        ["claude", "codex", "opus", "sonnet", "deepseek", "gemini", "gpt"],
+        {family(worker), family(skeptic)},
+    )
+    judge = third or skeptic
+    roles = {
+        "scout": worker,
+        "architect": third or worker,
+        "implementer": worker,
+        "skeptic": skeptic,
+        "tester": worker,
+        "host": worker,
+        "judge": judge,
+        "splitter": judge,
+    }
+    writable = {a for a, spec in available.items() if spec.can_write}
+    coder = next((a for a in ["deepseek", "claude", "codex"] if a in writable), None)
+    if coder:
+        roles["coder"] = coder
+        roles["reviewer"] = (
+            pick(
+                ["codex", "claude", "opus", "sonnet", "gemini", "gpt", "deepseek"],
+                {family(coder)},
+            )
+            or coder
+        )
+    return roles

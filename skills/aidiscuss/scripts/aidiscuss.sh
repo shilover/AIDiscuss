@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# aidiscuss.sh  AIDiscuss skill 包装器（Git Bash / WSL / Linux）
-# 会自动定位项目根与 .venv 里的 Python；start 子命令转交 PowerShell 版。
+# aidiscuss.sh  AIDiscuss skill 包装器（Git Bash / WSL / Linux / macOS）
+# 会自动定位项目根与 .venv 里的 Python。start 在 Windows 上转交 PowerShell 版，其他系统用 nohup。
 set -euo pipefail
 export NO_COLOR=1
 
@@ -36,12 +36,12 @@ if [ -z "$ROOT" ]; then
   exit 1
 fi
 
-if [ "${1:-}" = "start" ]; then
+if [ "${1:-}" = "start" ] && command -v powershell >/dev/null 2>&1; then
   PS1="$(to_host_path "$SCRIPT_DIR/aidiscuss.ps1")"
   if command -v pwsh >/dev/null 2>&1; then
-    exec pwsh -NoProfile -ExecutionPolicy Bypass -File "$PS1" "$@"
+    exec pwsh -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$PS1" 2>/dev/null || echo "$PS1")" "$@"
   else
-    exec powershell -NoProfile -ExecutionPolicy Bypass -File "$PS1" "$@"
+    exec powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$PS1" 2>/dev/null || echo "$PS1")" "$@"
   fi
 fi
 
@@ -53,5 +53,33 @@ if [ -z "$PY" ] || [ ! -x "$PY" ]; then
   else PY="$(command -v python3 || command -v python)"; fi
 fi
 
-cd -- "$ROOT"
-exec "$PY" -m app.cli "$@"
+# -P：不把当前目录放进模块搜索路径，否则目标项目里的 app 目录会顶掉本程序。
+# Windows 版 Python 需要 Windows 形式的路径
+if command -v cygpath >/dev/null 2>&1; then PYTHONPATH="$(cygpath -w "$ROOT")"; else PYTHONPATH="$ROOT"; fi
+export PYTHONPATH
+
+if [ "${1:-}" = "start" ]; then
+  shift
+  job=discuss; dir_option=--out
+  case "${1:-}" in
+    discuss) shift ;;
+    execute) job=execute; dir_option=--session; shift ;;
+  esac
+  out=""; previous=""
+  for arg in "$@"; do
+    [ "$previous" = "$dir_option" ] && out="$arg"
+    case "$arg" in "$dir_option="*) out="${arg#*=}" ;; esac
+    previous="$arg"
+  done
+  if [ -z "$out" ]; then
+    echo "aidiscuss start $job: 必须用 $dir_option <目录>" >&2
+    exit 1
+  fi
+  mkdir -p "$out"
+  nohup "$PY" -P -m app.cli "$job" "$@" >"$out/run.out.log" 2>"$out/run.err.log" </dev/null &
+  echo "AIDISCUSS_STARTED pid=$!"
+  echo "AIDISCUSS_OUT $out"
+  exit 0
+fi
+
+exec "$PY" -P -m app.cli "$@"

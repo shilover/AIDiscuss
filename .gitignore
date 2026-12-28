@@ -2,8 +2,11 @@
 __pycache__/
 *.pyc
 .env
+.env.bak
 sessions/
 evals/out/
+evals/out_resume/
+evals/out_legacy/
 skills/aidiscuss/runtime.conf
 _run_*.log
 requirements/*

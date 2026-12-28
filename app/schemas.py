@@ -74,3 +74,48 @@ class FileSelection(BaseModel):
 
     files: list[str] = Field(default_factory=list)
     reason: str = ""
+
+
+# ---------------------------------------------------------------- 执行阶段
+
+
+class Task(BaseModel):
+    """一个可以独立实现、独立验收的任务。文件路径相对 --repo。"""
+
+    id: str
+    title: str = ""
+    goal: str = ""
+    files: list[str] = Field(default_factory=list)       # 允许修改或删除
+    new_files: list[str] = Field(default_factory=list)   # 允许新建
+    depends_on: list[str] = Field(default_factory=list)
+    acceptance: list[str] = Field(default_factory=list)
+    counterexamples: list[str] = Field(default_factory=list)
+
+
+class SkippedCounterExample(BaseModel):
+    id: str
+    reason: str = ""
+
+
+class TaskPlan(BaseModel):
+    tasks: list[Task] = Field(default_factory=list)
+    skipped_counterexamples: list[SkippedCounterExample] = Field(default_factory=list)
+
+
+class ReviewIssue(BaseModel):
+    text: str
+    evidence: list[str] = Field(default_factory=list)
+    severity: Literal["blocking", "minor"] = "blocking"
+
+
+class CounterExampleCheck(BaseModel):
+    id: str
+    covered: bool = False
+    reason: str = ""
+
+
+class ReviewReport(BaseModel):
+    verdict: Literal["pass", "changes"] = "changes"
+    summary: str = ""
+    issues: list[ReviewIssue] = Field(default_factory=list)
+    counterexamples: list[CounterExampleCheck] = Field(default_factory=list)

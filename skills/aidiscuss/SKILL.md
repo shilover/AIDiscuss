@@ -1,6 +1,6 @@
 ---
 name: aidiscuss
-description: 多模型代码方案讨论器。针对某个代码仓库的一次功能改动，组织多个 AI 角色（scout/architect/implementer/skeptic/tester/host/judge）基于仓库真实代码独立出立场、交叉质询，产出可评审可执行的落地方案（plan.md + 单文件 plan.html）。当用户要求出方案 / 方案讨论 / 多模型评审 / 多个模型一起讨论 / 动手前先评估风险时使用。支持 claude、dsh、agy 三个本机 CLI 通道，不消耗 API Key。
+description: 多模型代码方案讨论器。针对某个代码仓库的一次功能改动，组织多个 AI 角色（scout/architect/implementer/skeptic/tester/host/judge）基于仓库真实代码独立出立场、交叉质询，产出可评审可执行的落地方案（plan.md + 单文件 plan.html）；用户确认后可由一个模型写代码、另一家模型验收。当用户要求出方案 / 方案讨论 / 多模型评审 / 多个模型一起讨论 / 动手前先评估风险时使用。支持 claude、codex、dsh、agy 四个本机 CLI 通道，不消耗 API Key。
 whenToUse: 用户要求对一个代码改动做方案设计、技术评审、风险挑刺，或希望在动手写代码前拿到经过反例检验的实施计划时。
 ---
 
@@ -10,7 +10,7 @@ whenToUse: 用户要求对一个代码改动做方案设计、技术评审、风
 角色：`scout` 选文件、`architect` 定结构、`implementer` 出改动清单、`skeptic` 只找反例、
 `tester` 定测试标准、`host` 主持收敛、`judge` 裁决并出最终方案。
 
-Skill 已安装在本机（项目源目录 `D:\UEProject\AIDiscuss\skills\aidiscuss`）：
+Skill 安装位置（`config` 子命令可以查看项目源目录）：
 
 - `C:\Users\<你>\.agents\skills\aidiscuss`（dsh 与 Claude Code 共用）
 - `C:\Users\<你>\.claude\skills\aidiscuss`（Claude Code）
@@ -101,12 +101,35 @@ Get-Content "<out>\run.out.log" -Encoding UTF8 -Tail 20   # 看进度
 5. 未解决分歧与风险
 6. 产物路径：`plan.md`、`plan.html`（HTML 可直接打开或转发评审）
 
+### 4. 落地（仅当用户要求）
+
+1. **拆任务**：先问清用户用什么命令检查代码，不要自己编。隔离目录里没有未提交的文件，
+   依赖用 `--setup` 准备，或在命令里用 `{repo}` 指向原仓库。
+
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -File "$HOME\.agents\skills\aidiscuss\scripts\aidiscuss.ps1" split `
+     --session "<会话目录>" --check "npm test" --setup "npm ci"
+   ```
+
+2. **确认**：把 `tasks.md` 的要点讲给用户，然后请**用户自己**在终端里运行 `approve`。
+   你不能代替用户确认，也不能通过写 `approval.json`、模拟终端等方式绕过。
+3. **执行**：用户确认后，后台运行并像讨论一样分次查看，`<会话目录>\result.md` 出现即结束。
+
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -File "$HOME\.agents\skills\aidiscuss\scripts\aidiscuss.ps1" start execute `
+     --session "<会话目录>"
+   ```
+
+4. **汇报** `result.md`：哪些通过、哪些需要人处理、参考意见、合并命令。不要替用户合并或推送。
+
+中断后重新运行同一条命令即可续跑。
+
 ## 失败处理
 
 - **某端点 FAIL**：`agy` 不在 PATH 时项目会自动去 `~/.gemini\bin` 找，通常无需处理。
-- **某角色一直失败**：编辑 `D:\UEProject\AIDiscuss\.env` 换别名后重试，例如
+- **某角色一直失败**：先运行 `setup` 按本机可用的模型重新分配；也可以编辑项目根的 `.env` 换别名，例如
   `ROLE_SKEPTIC=claude`（与提案方仍是不同模型族）、`ROLE_ARCHITECT=sonnet`。
 - **讨论中途报错**：读 `<out>\run.err.log`，把错误原文交给用户，**不要自行反复重试**。
-- 本工具**只出方案、不改代码**。用户要落地时，另起一个实现任务。
+- `discuss` **只出方案、不改代码**。用户要落地时，走下面的执行阶段，或另起一个实现任务。
 
 详细参数、角色/模型表、输出文件、已知限制见 [reference.md](reference.md)。

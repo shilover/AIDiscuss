@@ -2,7 +2,7 @@
 
 [English](README.en.md) | 中文
 
-多模型代码方案讨论器。针对项目里的一个功能改动，组织多个 AI 角色基于**真实代码**讨论，产出一份可评审、可执行的落地方案。
+多模型代码方案讨论器。针对项目里的一个功能改动，组织多个 AI 角色基于**真实代码**讨论，产出一份可评审、可执行的落地方案；你确认后，还可以由一个模型写代码、另一个厂家的模型验收。
 
 支持两种调用方式，可按模型混用：
 
@@ -14,6 +14,7 @@
 | 别名 | 通道 | 说明 |
 | --- | --- | --- |
 | `claude` | Claude Code CLI | `claude -p` |
+| `codex` | Codex CLI | `codex exec`；没单独装命令行时，自动使用 Codex 桌面版自带的 |
 | `deepseek` | dsh | `@deepseek-ai/dsh` |
 | `gemini` | **agy** | Antigravity，默认 `gemini-3.8-flash-high` |
 | `sonnet` | **agy** | `claude-sonnet-4-6` |
@@ -22,6 +23,8 @@
 
 > `agy` 是 Antigravity CLI，一个 harness 里同时提供 Gemini / Claude / GPT 多个模型，
 > 用 `--model` 切换。不需要单独安装各家 CLI。
+
+不需要全部装齐，**有一个能用就能跑**；有两家以上，互相挑错才有意义。
 
 ## 角色分工
 
@@ -34,10 +37,13 @@
 | tester | deepseek | 测试用例与通过标准 |
 | host | deepseek | 判断收敛、提炼未解决分歧 |
 | judge | claude | 分歧裁决、反例判定、最终方案 |
+| splitter | claude | 把方案拆成任务（`split`） |
+| coder | deepseek | 写代码（`execute`），只能是 dsh、codex 或 claude 命令行 |
+| reviewer | claude | 验收代码（`execute`），必须和 coder 不同厂家 |
 
 设计要点：**提案方（claude/deepseek）与审查方（gemini）来自不同模型族**，避免自我认同；Gemini 只做窄任务，不做裁决。
 
-角色分配可用 `.env` 覆盖：
+上表是所有模型都可用时的默认值。`setup` 会按你电脑上实际能用的模型重新分配，写进 `.env`，也可以手工改：
 
 ```
 ROLE_ARCHITECT=sonnet     # 改用 agy 的 Claude
@@ -47,21 +53,53 @@ ROLE_SKEPTIC=gpt          # 改用 agy 的 GPT
 
 ## 快速开始
 
-```powershell
-cd D:\UEProject\AIDiscuss
+需要：Python 3.11 以上、git，以及 `claude`、`codex`、`dsh`、`agy` 中至少一个已经登录。放在哪个目录都可以。
 
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt   # .venv 已建好
-.\.venv\Scripts\python.exe -m app.cli doctor                    # 检查各端点
-.\.venv\Scripts\python.exe -m app.cli discuss `
-  --repo D:\path\to\project `
-  --file requirement_demo.md
+```powershell
+# Windows，在本仓库目录里
+powershell -ExecutionPolicy Bypass -File skills\install.ps1
 ```
+
+```bash
+# macOS / Linux
+bash skills/install.sh
+```
+
+安装脚本会建好 `.venv`、装依赖、注册 skill，再实测哪些模型能用并分配角色。换电脑、换目录、换账号后，重跑一次就行。
+
+之后在任意目录里：
+
+```powershell
+$aid = "$HOME\.agents\skills\aidiscuss\scripts\aidiscuss.cmd"   # macOS / Linux 用同目录的 aidiscuss.sh
+
+& $aid discuss --repo . --file 需求.md        # 1. 讨论，最后会打印会话目录
+& $aid split   --session <会话目录> --check "npm test" --setup "npm ci"   # 2. 拆任务
+& $aid approve --session <会话目录>           # 3. 你看过后输入 yes
+& $aid execute --session <会话目录>           # 4. 写代码、检查、验收
+```
+
+只想要方案的话，做到第 1 步就行。
+
+### 换电脑、换账号
+
+| 情况 | 处理 |
+| --- | --- |
+| 换了账号，或某个模型突然不能用 | `setup`：逐个真实调用，按结果重新分配角色；`--dry-run` 只看不改 |
+| 程序装在特殊位置 | 在 `.env` 里写完整路径：`CLAUDE_PATH`、`CODEX_PATH`、`DSH_PATH`、`AGY_PATH` |
+| 没有命令行，只有 API Key | 在 `.env` 里填 Key 再跑 `setup`。能讨论和验收，不能写代码 |
+| 只有一家模型 | 可以讨论；执行时加 `--allow-same-family`，验收的可靠性会打折扣 |
+
+账号和密钥只存在各 CLI 自己的登录状态和本机 `.env` 里，`.env` 不会进 git。把仓库发给别人时不要带上 `.env` 和 `sessions/`。
 
 ## 命令
 
 | 命令 | 说明 |
 | --- | --- |
+| `setup` | 实测这台电脑能用的模型，分配角色并写入 `.env` |
 | `discuss` | 执行讨论，产出方案 |
+| `split` | 把方案拆成任务清单 `tasks.md` |
+| `approve` | 由人在终端里确认任务清单 |
+| `execute` | 按清单写代码、检查、验收；中断后再运行会接着做 |
 | `doctor` | 检查实际用到的端点是否可用 |
 | `models` | 查看角色 → 模型 → 传输的分配 |
 
@@ -91,6 +129,21 @@ cd D:\UEProject\AIDiscuss
       
 裁决(judge) → 渲染 Markdown 方案 → 落盘
 ```
+
+### 执行阶段
+
+```
+split 拆任务 → approve 人确认 → 每个任务：写代码 → 程序检查 → 另一家模型验收 → 提交到独立分支
+                                              └── 不通过就返工，最多 2 次，之后停下交给你
+```
+
+- **不动你的工作区**：代码写在仓库旁边的 `.aidiscuss-wt/` 里，分支是 `aidiscuss/<会话时间>`，不合并、不推送。合并和清理的命令写在 `result.md` 里。位置可用 `AIDISCUSS_WORKTREE_ROOT` 改，不要放进系统临时目录。
+- **检查命令由你给**：`--check` 可以写多个，每个任务完成后都要全部通过。它们会在你的电脑上直接执行，模型不能增加或修改。改动之前会先跑一遍，本来就不通过的话不会开始。
+- **隔离目录里没有未提交的文件**：依赖用 `--setup "npm ci"` 这类命令准备；也可以在命令里用 `{repo}` 指向原仓库，例如 `--check "{repo}\.venv\Scripts\python.exe -m pytest"`。
+- **程序负责的部分**：改动是否超出清单里的文件、检查是否通过、模型有没有自己提交，都由程序判断，不听模型汇报。
+- **中断或停下后**：重新运行同一条 `execute`，会先检查和验收已有的改动，没通过再让模型接着改。你也可以先自己在隔离目录里改好再重跑，不用提交。
+- **确认必须由人做**：`approve` 只接受终端里的输入。确认后又改了清单，需要重新确认。
+- 单条命令默认最多 900 秒，用 `AIDISCUSS_CHECK_TIMEOUT` 调整。
 
 **每轮结束都会落盘 `state.json` + `transcript.jsonl`**：中途任何一次调用失败
 （限流、超时、JSON 解析失败）都不会丢掉已经跑完的轮次。修复后直接
@@ -133,13 +186,16 @@ cd D:\UEProject\AIDiscuss
 
 ## 各 CLI 的适配差异
 
-| | claude | dsh | agy |
-| --- | --- | --- | --- |
-| prompt 传递 | stdin | 临时文件 | 临时文件 + `-p` |
-| system prompt | `--append-system-prompt` | 拼进正文 | 拼进正文 |
-| 输出正文位置 | JSON 的 `result` | stdout | JSON 的 `response` |
-| 选模型 | 默认 | 默认 | `--model` |
-| 长度限制 | 无 | 无 | 无 |
+| | claude | codex | dsh | agy |
+| --- | --- | --- | --- | --- |
+| prompt 传递 | stdin | stdin | 临时文件 | 临时文件 + `-p` |
+| system prompt | `--append-system-prompt` | 拼进正文 | 拼进正文 | 拼进正文 |
+| 输出正文位置 | JSON 的 `result` | `-o` 指定的文件 | stdout | JSON 的 `response` |
+| 选模型 | 默认 | `CODEX_MODEL`，不填用 Codex 自己的配置 | 默认 | `--model` |
+| 讨论、验收时只读 | 禁用写工具 | `-s read-only` | `DSH_PERMISSION_MODE=read-only` | `--mode plan` |
+| 写代码 | `acceptEdits` | `-s workspace-write` | `workspace-write` | 不支持 |
+
+讨论时 CLI 在空的临时目录里运行，只看材料包，不会顺着目录加载无关的 `AGENTS.md`。
 
 ### 两个必须踩过的坑
 
@@ -164,6 +220,9 @@ cd D:\UEProject\AIDiscuss
 | `context.md` | 本次使用的代码材料包 |
 | `judgment.json` | 裁决原始结果 |
 | `meta.json` | 需求与仓库信息 |
+| `tasks.md` / `tasks.json` | 任务清单（`split`）；前者给人看，后者是实际执行的内容 |
+| `result.md` | 执行结果：每个任务的结论、没解决的问题、合并和清理命令 |
+| `execute/` | 每次实现的 diff、检查输出、验收原文 |
 
 ## 需求文档
 
@@ -191,10 +250,14 @@ powershell -ExecutionPolicy Bypass -File skills\install.ps1              # 安�
 powershell -ExecutionPolicy Bypass -File skills\install.ps1 -Uninstall  # 卸载
 ```
 
+macOS / Linux 用 `bash skills/install.sh` 和 `bash skills/install.sh --uninstall`。
+
 安装脚本会：
 
-1. 写入 `skills/aidiscuss/runtime.conf`（记录项目根与解释器路径）
-2. 在 `~/.agents/skills/aidiscuss` 与 `~/.claude/skills/aidiscuss` 建立 Junction，指向本仓库的 skill 源目录
+1. 没有 `.venv` 就创建，并安装依赖
+2. 写入 `skills/aidiscuss/runtime.conf`（记录项目根与解释器路径）
+3. 运行 `setup` 检测模型（`-SkipSetup` / `--skip-setup` 跳过）
+4. 在 `~/.agents/skills/aidiscuss` 与 `~/.claude/skills/aidiscuss` 建立 Junction，指向本仓库的 skill 源目录
 
 因为是 Junction，改 `skills/aidiscuss/` 下的任何文件立即生效，无需重新安装。
 
@@ -227,6 +290,8 @@ Git Bash / WSL：
 | `config` | 打印解析到的项目根、解释器、配置文件路径（排障用） |
 | `discuss` | 前台执行讨论 |
 | `start` | 后台执行讨论并立即返回（必须给 `--out`） |
+| `start execute` | 后台执行 `execute`（必须给 `--session`），日志写在会话目录里 |
+| `setup` / `split` / `approve` / `execute` | 同上面「命令」一节 |
 
 ### 为什么用 `start`
 
@@ -240,7 +305,9 @@ Git Bash / WSL：
 
 | 现象 | 处理 |
 | --- | --- |
-| 找不到项目根 | 设置环境变量 `AIDISCUSS_HOME`，或重跑 `install.ps1` 刷新 `runtime.conf` |
+| 找不到项目根，或项目搬过位置 | 重跑安装脚本；也可以设置环境变量 `AIDISCUSS_HOME` |
+| 提示账号受限、需要验证或没登录 | 先单独运行那个 CLI 处理好账号，再运行 `setup` |
+| 「检查命令（改动前）失败」 | 隔离目录里缺依赖，用 `--setup` 准备，或用 `{repo}` 指向原仓库里的环境 |
 | `agy` 找不到 | 项目会自动尝试 `~/.gemini\bin\agy.exe`，一般无需处理 |
 | 某角色持续失败 | 改 `.env` 里的 `ROLE_*` 换别名 |
 | 讨论中断 | 读 `<out>\run.err.log`，把错误原文反馈出来，不要反复重试 |
@@ -264,11 +331,16 @@ app/
   prompts.py       角色 system prompt
   context.py       目录树/检索/片段读取/引用校验
   orchestrator.py  讨论编排
+  execute.py       拆任务、确认、实现、验收
+  gitops.py        隔离目录与改动范围检查
+  setup_env.py     检测可用模型、写 .env
   render.py        Markdown + HTML 方案渲染
 evals/
-  smoke_test.py    无需任何模型调用的端到端冒烟测试
+  smoke_test.py    讨论阶段的冒烟测试，不调用模型
+  execute_test.py  执行阶段测试：真实临时 git 仓库 + 假模型
 skills/
-  install.ps1      安装/卸载 skill 到各 agent 的 skill 目录
+  install.ps1      安装/卸载（Windows）
+  install.sh       安装/卸载（macOS / Linux）
   aidiscuss/
     SKILL.md       Agent Skill 主文件
     reference.md   参数、角色、产物、故障排查
@@ -282,18 +354,22 @@ AGENTS.md          项目级 agent 约定（PowerShell 5.1、UTF-8 BOM 等）
 
 ```powershell
 .\.venv\Scripts\python.exe evals\smoke_test.py
+.\.venv\Scripts\python.exe evals\execute_test.py
 ```
 
 mock 掉模型调用，验证编排、引用校验、去重、渲染、落盘全链路，不消耗额度。
 
 ## 性能参考
 
-走 CLI 时单次调用约 20~90 秒（CLI 有启动与探路开销）。一轮内 4 个角色并行，
+走 CLI 时单次讨论调用约 20~90 秒（CLI 有启动与探路开销）。一轮内 4 个角色并行，
 `--rounds 3` 的完整讨论约 **40~60 分钟**。
 
 ## 已知限制
 
-- 只出方案，不自动改代码
+- `discuss` 只出方案；`execute` 逐个任务串行，不并行，也不支持不是 git 的仓库
+- 模型验收不能代替你自己看 diff，尤其是没有测试覆盖的部分
+- `claude` 和 `agy` 按各自的文档接入，2026-12-28 因本机账号状态没有实际跑通验证；`install.sh` 也还没在 macOS / Linux 上实测
+- 一次小需求的试跑里，讨论加执行用了 18 次模型调用，单个 agent 只要 1 次。小改动直接让一个 agent 做更划算
 - 上下文按字符预算截断，超大仓库可能漏掉相关文件（调 `AIDISCUSS_CONTEXT_BUDGET`）
 - 历史按 `AIDISCUSS_HISTORY_BUDGET` 整条裁剪（从最早开始丢）；被裁掉的发言，其反例在最终判定表里会显示为 `unknown`
 - `skeptic` 反例跨轮次去重按文本归一化，**语义相同但措辞不同**的反例不会合并，会各占一行（judge 虽会在理由里指出「与 CE-x 是同一问题」，但不会自动合并）

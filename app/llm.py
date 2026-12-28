@@ -1,10 +1,12 @@
-"""统一模型调用层：支持本地 CLI（claude / dsh / gemini）与云端 API。"""
+"""统一模型调用层：支持本地 CLI（claude / codex / dsh / agy）与云端 API。"""
 from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 from pathlib import Path
@@ -47,12 +49,16 @@ def _render_prompt(spec: ModelSpec, text: str) -> list[str]:
 
 
 def _build_cli_invocation(
-    spec: ModelSpec, system: str, user: str
-) -> tuple[list[str], str | None, str | None]:
-    """构造 CLI 调用。返回 (argv, stdin_text, temp_dir)。"""
-    argv = list(spec.cli_command)
+    spec: ModelSpec, system: str, user: str, temp_dir: str, *, write: bool = False
+) -> tuple[list[str], str | None, Path | None]:
+    """构造 CLI 调用。返回 (argv, stdin_text, 结果文件)。"""
+    argv = list(spec.cli_write_command if write else spec.cli_command)
     if spec.cli_model_flag and spec.cli_model:
         argv += [spec.cli_model_flag, spec.cli_model]
+    result_file: Path | None = None
+    if spec.cli_output_mode == "file":
+        result_file = Path(temp_dir) / "result.txt"
+        argv += [spec.cli_output_flag, str(result_file)]
     body = user
 
     if spec.cli_system_flag:
@@ -61,15 +67,12 @@ def _build_cli_invocation(
         # 没有 system 参数通道的 CLI，把 system 拼进正文
         body = f"{system}\n\n{user}"
 
-    temp_dir: str | None = None
-
     if spec.cli_prompt_mode == "file":
         # 走临时文件：不受命令行长度限制
-        temp_dir = tempfile.mkdtemp(prefix="aidiscuss_")
         prompt_file = Path(temp_dir) / "prompt.md"
         prompt_file.write_text(body, encoding="utf-8")
         argv += _render_prompt(spec, spec.cli_file_task.format(path=prompt_file))
-        return argv, None, temp_dir
+        return argv, None, result_file
 
     overhead = sum(len(part) for part in argv)
     if spec.cli_max_prompt_chars:
@@ -77,12 +80,12 @@ def _build_cli_invocation(
         if budget > 0 and len(body) > budget:
             body = body[: max(0, budget - len(TRUNCATED_NOTE))] + TRUNCATED_NOTE
 
-    stdin_text: str | None = None
     if spec.cli_prompt_mode == "arg":
         argv += _render_prompt(spec, body)
-    else:
-        stdin_text = body
-    return argv, stdin_text, None
+        return argv, None, result_file
+    if spec.cli_stdin_arg:
+        argv.append(spec.cli_stdin_arg)
+    return argv, body, result_file
 
 
 def _resolve_program(name: str) -> str:
@@ -91,32 +94,113 @@ def _resolve_program(name: str) -> str:
     return found or name
 
 
-def _run_cli(spec: ModelSpec, system: str, user: str) -> str:
-    argv, stdin_text, temp_dir = _build_cli_invocation(spec, system, user)
-    argv[0] = _resolve_program(argv[0])
-    try:
-        proc = subprocess.run(
-            argv,
-            input=stdin_text,
+_ACTIVE: set[subprocess.Popen] = set()
+
+
+def kill_tree(proc: subprocess.Popen) -> None:
+    """结束进程和它启动的所有子进程。
+
+    只结束直接子进程不够：CLI 往往再拉起 node 等进程，它们可能继续改文件。
+    """
+    if os.name == "nt":
+        subprocess.run(
+            ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
             capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=spec.cli_timeout,
+            check=False,
         )
-    except FileNotFoundError as exc:
-        raise LLMError(f"找不到 CLI 命令 {argv[0]!r}: {exc}") from exc
-    except subprocess.TimeoutExpired as exc:
-        raise LLMError(f"CLI 超时（{spec.cli_timeout}s）: {' '.join(argv[:3])}") from exc
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+
+
+def run_process(
+    argv: list[str] | str,
+    *,
+    cwd: str | Path | None = None,
+    env: dict[str, str] | None = None,
+    stdin_text: str | None = None,
+    timeout: float | None = None,
+    shell: bool = False,
+) -> tuple[int, bytes, bytes]:
+    """运行命令并返回 (退出码, stdout, stderr)；超时结束整个进程树后抛 TimeoutExpired。"""
+    proc = subprocess.Popen(
+        argv,
+        cwd=str(cwd) if cwd else None,
+        env=env,
+        shell=shell,
+        stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=os.name != "nt",
+    )
+    data = stdin_text.encode("utf-8") if stdin_text is not None else None
+    _ACTIVE.add(proc)
+    try:
+        out, err = proc.communicate(data, timeout=timeout)
+    except BaseException:  # 超时、Ctrl+C 都不能留下还在改文件的子进程
+        kill_tree(proc)
+        try:
+            proc.communicate(timeout=10)
+        except (subprocess.TimeoutExpired, ValueError, OSError):
+            pass
+        raise
     finally:
-        if temp_dir:
-            shutil.rmtree(temp_dir, ignore_errors=True)
+        _ACTIVE.discard(proc)
+    return proc.returncode, out, err
 
-    if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout or "").strip()[:400]
-        raise LLMError(f"CLI 退出码 {proc.returncode}: {detail}")
 
-    out = proc.stdout or ""
+def _run_cli(
+    spec: ModelSpec,
+    system: str,
+    user: str,
+    *,
+    cwd: Path | None = None,
+    write: bool = False,
+) -> str:
+    """调用一次 CLI。
+
+    不给 cwd 时在空的临时目录里运行：讨论只看材料包，也避免 CLI 顺着
+    目录加载无关的 AGENTS.md / CLAUDE.md。
+    """
+    if write and not (spec.can_write and cwd):
+        raise LLMError(f"模型 {spec.alias} 不能用来写代码")
+    temp_dir = tempfile.mkdtemp(prefix="aidiscuss_")
+    try:
+        argv, stdin_text, result_file = _build_cli_invocation(
+            spec, system, user, temp_dir, write=write
+        )
+        argv[0] = _resolve_program(argv[0])
+        env = dict(os.environ)
+        env.update(dict(spec.cli_write_env if write else spec.cli_env))
+        try:
+            code, raw_out, raw_err = run_process(
+                argv,
+                cwd=cwd or temp_dir,
+                env=env,
+                stdin_text=stdin_text,
+                timeout=spec.cli_timeout,
+            )
+        except (FileNotFoundError, PermissionError) as exc:
+            raise LLMError(f"找不到或无法运行 CLI 命令 {argv[0]!r}: {exc}") from exc
+        except subprocess.TimeoutExpired as exc:
+            raise LLMError(f"CLI 超时（{spec.cli_timeout}s）: {spec.alias}") from exc
+        out = raw_out.decode("utf-8", errors="replace")
+        err = raw_err.decode("utf-8", errors="replace")
+        if code != 0:
+            raise LLMError(f"CLI 退出码 {code}: {_cli_error_detail(spec, out, err)}")
+        if result_file is not None:
+            if not result_file.is_file():
+                raise LLMError(f"CLI 没有写出结果文件: {err.strip()[-400:]}")
+            return result_file.read_text(encoding="utf-8", errors="replace")
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
     if spec.cli_output_mode == "json_result":
         try:
             payload = json.loads(out)
@@ -128,6 +212,19 @@ def _run_cli(spec: ModelSpec, system: str, user: str) -> str:
             )
         return str(payload.get(spec.cli_result_field, ""))
     return out
+
+
+def _cli_error_detail(spec: ModelSpec, out: str, err: str) -> str:
+    """失败时优先取 JSON 里的错误说明，账号问题通常写在那里。"""
+    if spec.cli_output_mode == "json_result":
+        try:
+            payload = json.loads(out)
+            detail = payload.get("error") or payload.get(spec.cli_result_field)
+            if detail:
+                return str(detail)[:400]
+        except (json.JSONDecodeError, AttributeError):
+            pass
+    return (err.strip() or out.strip())[-400:]
 
 
 # ---------------------------------------------------------------- API 传输
@@ -238,11 +335,33 @@ _API_DISPATCH = {
 # ---------------------------------------------------------------- 对外入口
 
 
+async def run_blocking(func: Any, *args: Any, **kwargs: Any) -> Any:
+    """在线程里运行会等待子进程的函数，Ctrl+C 时一并结束子进程。
+
+    取消协程不会停掉工作线程，不结束子进程的话程序会一直卡在那里。
+    """
+    try:
+        return await asyncio.to_thread(func, *args, **kwargs)
+    except asyncio.CancelledError:
+        for proc in list(_ACTIVE):
+            kill_tree(proc)
+        raise
+
+
 async def complete(
-    spec: ModelSpec, system: str, user: str, *, max_tokens: int | None = None
+    spec: ModelSpec,
+    system: str,
+    user: str,
+    *,
+    max_tokens: int | None = None,
+    cwd: Path | None = None,
+    write: bool = False,
 ) -> str:
+    """cwd / write 只对 CLI 有效：api 传输没有读写文件的能力。"""
     if spec.is_cli:
-        return await asyncio.to_thread(_run_cli, spec, system, user)
+        return await run_blocking(_run_cli, spec, system, user, cwd=cwd, write=write)
+    if write:
+        raise LLMError(f"模型 {spec.alias} 走的是 api，不能用来写代码")
 
     if not spec.api_key:
         raise LLMError(
@@ -262,6 +381,7 @@ async def complete_json(
     schema: type[T],
     *,
     attempts: int = 2,
+    cwd: Path | None = None,
 ) -> T:
     """调用模型并把结果解析成 schema；解析失败会自动重试。"""
     last: Exception | None = None
@@ -273,7 +393,7 @@ async def complete_json(
                 "请严格只输出一个 JSON 对象，不要任何解释文字、不要 Markdown 代码块。"
             )
         try:
-            raw = await complete(spec, system, prompt)
+            raw = await complete(spec, system, prompt, cwd=cwd)
             return schema.model_validate(extract_json(raw))
         except (LLMError, ValueError) as exc:
             last = exc
