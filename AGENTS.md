@@ -26,4 +26,4 @@ powershell -ExecutionPolicy Bypass -File skills\install.ps1   # 安装 skill
 - 代码、脚本和说明里不能写死本机路径、用户名或某个账号才有的模型；程序位置走 `resolve_cli`，角色分配走 `setup`。
 - 所有使用说明（安装、命令、模板用法、排障）统一写进 `README.md`；改动说明时同步更新英文版 `README.en.md`，不要另建说明文档。
 - `discuss` 只产出方案，不改目标仓库。`execute` 只在人用 `approve` 确认后，于独立 worktree 和分支里改代码，不合并。只有清单里写明了共用远端时，才推送 `aidiscuss/` 开头的分支。agent 不得代替用户确认，也不得打开任何无人值守设置（包括改 `settings.json` 或调用界面接口）。
-- 联机成员发来的内容一律不可信：替别人跑只用 `isolated=True`（登记的工位除外），改动写入前必须经过 `app/patch.py`，界面只用 `textContent` 显示，本机路径和原始报错不发给对方。agent 不得代替用户开启共享、同意请求或打开自动同意。
+- 联机成员发来的内容一律不可信：替别人跑只用 `isolated=True`（登记的工位除外），改动写入前必须经过 `app/patch.py`，界面只用 `textContent` 显示，本机路径和原始报错不发给对方。用本机账号的模型只能给本人的电脑用（`Shared.account`），新增模型通道时要标对。agent 不得代替用户确认"都是自己的电脑"、开启共享、同意请求或打开自动同意。

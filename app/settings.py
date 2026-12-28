@@ -23,6 +23,8 @@ OPTIONS = {
     "accept_task": "自动同意：在我授权的仓库里领任务干活",
     "rejoin": "断线或重开后自动回到房间，并恢复共享",
 }
+# 只对当前房间有效的声明，不属于无人值守，界面单独显示
+OWN_DEVICES = "own_devices"
 ACCEPT_GROUP = {"ask": "ask", "code": "code", "image": "asset", "audio": "asset", "task": "task"}
 
 
@@ -35,13 +37,13 @@ def load(home: Path | None = None) -> dict[str, bool]:
         data = json.loads(_file(home).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         data = {}
-    return {name: isinstance(data, dict) and data.get(name) is True for name in OPTIONS}
+    return {name: isinstance(data, dict) and data.get(name) is True for name in (*OPTIONS, OWN_DEVICES)}
 
 
 def save(changes: dict[str, Any], home: Path | None = None) -> dict[str, bool]:
     current = load(home)
     for name, value in changes.items():
-        if name not in OPTIONS or not isinstance(value, bool):
+        if name not in current or not isinstance(value, bool):
             raise ValueError(f"没有这个设置: {name}")
         current[name] = value
     path = _file(home)

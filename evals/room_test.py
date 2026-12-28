@@ -67,7 +67,7 @@ def raises(kind, func, text: str = "") -> None:  # noqa: ANN001
 class Party:
     """一个房主加几个客人。每个 Node 当成一台电脑。"""
 
-    def __init__(self, *guests: str, run=echo) -> None:  # noqa: ANN001
+    def __init__(self, *guests: str, run=echo, own: bool = True) -> None:  # noqa: ANN001
         self.nodes: dict[str, Node] = {}
         for name in ("甲", *guests):
             home = Path(tempfile.mkdtemp(dir=os.environ["AIDISCUSS_RUNTIME"]))
@@ -78,6 +78,9 @@ class Party:
         self.code = self.nodes["甲"].invite()
         for name in guests:
             self.nodes[name].join(self.code, name, "127.0.0.1")
+        if own:
+            for item in self.nodes.values():
+                item.change_settings({"own_devices": True})
 
     def __getitem__(self, name: str) -> Node:
         return self.nodes[name]
@@ -407,6 +410,61 @@ def test_new_room_resets_accept(base: Path) -> None:
         assert not now["accept_task"] and now["approve"]
 
 
+def test_accounts_are_not_lent(base: Path) -> None:
+    """用账号的模型默认不能共享；确认全是自己的电脑才行，换房间或取消确认就收回。"""
+    p = Party("乙", own=False)
+    try:
+        node = p["乙"]
+        raises(RoomError, lambda: node.set_shared("codex", True), "服务条款")
+        assert node.shared["codex"].state == "off"
+        local = ModelSpec(alias="local", family="qwen", transport="api", base_url="http://127.0.0.1:1/v1", model="m")
+        node.shared["local"] = node.shared["codex"].__class__(("ask",), "qwen", spec=local)
+        node.set_shared("local", True)  # 本地模型不受限制
+        wait(lambda: node.shared["local"].state == "on")
+
+        node.change_settings({"own_devices": True})
+        p.share("乙")
+        box = p.background("甲", "乙")
+        p.pending("乙")
+        node.change_settings({"own_devices": False})  # 收回，正在等的也停掉
+        wait(lambda: box)
+        assert box["state"] == "error" and node.shared["codex"].state == "off"
+        assert node.shared["local"].state == "on"
+
+        node.change_settings({"own_devices": True})
+        p.share("乙")
+        node.quit_room()
+        assert not node.state()["settings"]["own_devices"] and node.shared["codex"].state == "off"
+    finally:
+        p.close()
+
+
+def test_account_workspace_asks_every_time(base: Path) -> None:
+    """用账号写代码的工位：没确认是自己的电脑时，自动同意和"这类都同意"都不生效。"""
+    p = Party("乙", own=False)
+    try:
+        node = p["乙"]
+        node.shared["codex"].kinds = ("task", "ask")
+        node.shared["codex"].workspace = object()  # 只看准入，不真的干活
+        node.shared["codex"].state = "on"
+        wait(lambda: any(m["name"] == "乙" and m["agents"] for m in p["甲"].members))
+        node.change_settings({"accept_ask": True})
+        first = p.background("甲", "乙")
+        job = p.pending("乙")
+        time.sleep(0.3)
+        assert not job.decided.is_set(), "不能自动放行"
+        node.change_settings({"accept_ask": True})
+        assert not job.decided.is_set(), "重新打开开关也不能放行"
+        node.decide(job.id, "always")
+        wait(lambda: first)
+        assert not node.trusted
+        second = p.background("甲", "乙")
+        node.decide(p.pending("乙").id, "refuse")
+        wait(lambda: second)
+    finally:
+        p.close()
+
+
 def test_file_transfer(base: Path) -> None:
     room = Room()
     a, b = room.join(room.key, "甲", "a"), room.join(room.key, "乙", "b")
@@ -541,7 +599,8 @@ def test_share_refused_when_files_readable(base: Path) -> None:
         return Path(name).read_text(encoding="utf-8")
 
     raises(LLMError, lambda: asyncio.run(check_isolated(spec("codex"), reads)), "不能共享")
-    item = Node({"codex": spec("codex")}, reads)
+    item = Node({"codex": spec("codex")}, reads, Path(tempfile.mkdtemp(dir=base)))
+    item.change_settings({"own_devices": True})
     item.set_shared("codex", True)
     wait(lambda: item.shared["codex"].error)
     assert item.shared["codex"].state == "off"

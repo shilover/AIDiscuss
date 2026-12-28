@@ -70,18 +70,18 @@ summary { cursor: pointer; }
     <section id="requests" hidden><h2>等你同意</h2><div class="box" id="requestList"></div></section>
     <section>
       <h2>房间</h2>
-      <p class="warn">只和信任的人或项目伙伴联机。你发出的需求和代码，对方和房主都能看到。</p>
+      <p class="warn">只和自己的电脑，或信任的项目伙伴联机。你发出的需求和代码，对方和房主都能看到。</p>
       <div class="box" id="outside">
         <label for="name">你的名字</label><input id="name" maxlength="20" autocomplete="off">
         <div class="top">
-          <strong>加入朋友的房间</strong>
+          <strong>加入房间</strong>
           <label for="code">邀请码</label><input id="code" autocomplete="off" placeholder="AID-…">
           <label for="address">对方 IP（可不填，邀请码里带了地址）</label><input id="address" autocomplete="off">
           <div class="row top"><button class="main" id="join">加入</button></div>
         </div>
         <details class="top">
           <summary>自己开房间</summary>
-          <label for="extra">你的公网 IP 或域名（朋友不在同一局域网时填）</label><input id="extra" autocomplete="off">
+          <label for="extra">你的公网 IP 或域名（不在同一局域网时填）</label><input id="extra" autocomplete="off">
           <label for="port">端口（TCP）</label><input id="port" class="short" inputmode="numeric" value="8765">
           <p class="dim">不在同一局域网时，要在路由器上把这个 TCP 端口转发到这台电脑。只有房主需要这样做，几个人都一样。房主能看到经过房间的内容。</p>
           <div class="row"><button class="main" id="host">开房间</button></div>
@@ -97,9 +97,11 @@ summary { cursor: pointer; }
     <section>
       <h2>共享我的模型</h2>
       <div class="box">
-        <p class="dim">共享后，房间里的人可以请你的模型回答，用的是你的额度。它们读不到你的文件，打开时会先实测一次。</p>
+        <p class="dim">共享后，房间里的电脑可以请这里的模型回答。它们读不到你的文件，打开时会先实测一次。</p>
+        <div class="row"><label class="inline"><input type="checkbox" id="own"><span>房间里全是我自己的电脑</span></label></div>
+        <p class="dim">Claude、Codex 等账号只能本人用，勾选后才能共享。和别人协作时，请共享本地模型或 API，或者各用各的账号。</p>
         <div id="agents"></div>
-        <details class="top"><summary>登记工位（让伙伴把任务派到我的电脑上）</summary>
+        <details class="top"><summary>登记工位（把任务派到这台电脑上做）</summary>
           <p class="dim">我的模型会在单独的目录里改代码，跑我填的检查命令，再推送到共用的 git 远端。这相当于让对方在你的电脑上运行代码，只对完全信任的伙伴开放。</p>
           <label for="wsRepo">仓库的完整路径</label><input id="wsRepo" autocomplete="off">
           <label for="wsName">工位名（小写字母、数字、横线）</label><input id="wsName" maxlength="20" autocomplete="off">
@@ -280,7 +282,7 @@ function render(s) {
       el("div", {className: "dim", textContent: `${j.title}　材料 ${j.size} 字`}),
       el("div", {className: "row top"},
         el("button", {className: "main", textContent: "同意", on: e => act(e.target, "decide", {job: j.id, choice: "once"})}),
-        el("button", {textContent: "这类都同意", title: "只对这个人、这类请求，只在这次房间里有效", on: e => act(e.target, "decide", {job: j.id, choice: "always"})}),
+        s.agents.some(a => a.alias === j.agent && a.account) && !s.settings.own_devices ? "" : el("button", {textContent: "这类都同意", title: "只对这个人、这类请求，只在这次房间里有效", on: e => act(e.target, "decide", {job: j.id, choice: "always"})}),
         el("button", {textContent: "拒绝", on: e => act(e.target, "decide", {job: j.id, choice: "refuse"})}),
         el("button", {textContent: "看内容", on: async () => { box.textContent = (await call("material", {job: j.id})).text; box.hidden = !box.hidden; }})), box);
   }));
@@ -293,7 +295,7 @@ function render(s) {
     j.detail ? el("div", {className: "dim", textContent: j.detail}) : "")));
 
   $("agents").replaceChildren(...(s.agents.length ? s.agents.map(a => {
-    const box = el("input", {type: "checkbox", checked: a.state !== "off", disabled: a.state === "testing"});
+    const box = el("input", {type: "checkbox", checked: a.state !== "off", disabled: a.state === "testing" || (a.account && !a.workspace && !s.settings.own_devices)});
     box.addEventListener("change", () => {
       if (box.checked && a.notes && !confirm(`对方能让 ${a.alias} 复述你的全局说明文件：\n${a.notes}\n\n只要房间里都是信任的人或项目伙伴，就可以继续。`)) { box.checked = false; return; }
       act(box, "share", {alias: a.alias, on: box.checked});
@@ -306,6 +308,7 @@ function render(s) {
   if (document.activeElement !== $("limit")) $("limit").value = s.limit;
   $("used").textContent = `已用 ${s.used} 次`;
   $("shareProgress").checked = s.share_progress;
+  $("own").checked = s.settings.own_devices; $("own").disabled = !room.active;
   $("options").replaceChildren(...Object.entries(s.options).map(([name, text]) => {
     const box = el("input", {type: "checkbox", checked: s.settings[name], disabled: name.startsWith("accept_") && !room.active});
     box.addEventListener("change", () => {
@@ -367,6 +370,10 @@ $("copy").addEventListener("click", async e => {
   const data = await act(e.target, "invite"); if (!data) return;
   try { await navigator.clipboard.writeText(data.code); e.target.textContent = "已复制"; setTimeout(() => e.target.textContent = "复制邀请码", 2000); }
   catch { $("inviteText").hidden = false; $("inviteText").value = data.code; $("inviteText").select(); }
+});
+$("own").addEventListener("change", e => {
+  if (e.target.checked && !confirm("确认房间里每台电脑都是你本人在用？\n\n把个人账号给别人用，会违反 Claude、ChatGPT 等服务的条款，账号可能被停用。")) { e.target.checked = false; return; }
+  act(e.target, "settings", {name: "own_devices", on: e.target.checked});
 });
 $("limit").addEventListener("change", () => act(null, "limit", {limit: $("limit").value}));
 function fields() {

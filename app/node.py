@@ -55,6 +55,7 @@ class Shared:
     busy: bool = False
     done: int = 0
     error: str = ""
+    account: bool = False  # 用的是本机登录的账号（各家命令行），不是本地模型或 API
 
 
 @dataclass
@@ -148,7 +149,7 @@ class Node:
         self.generation = 0              # 离开房间后，旧线程据此退出
         available = build_models() if models is None else models
         self.shared = {
-            alias: Shared(("ask", "code"), spec.family, spec=spec)
+            alias: Shared(("ask", "code"), spec.family, spec=spec, account=spec.is_cli)
             for alias, spec in available.items()
             if spec.can_isolate and spec.ready
         }
@@ -157,7 +158,7 @@ class Node:
             try:
                 for alias, item in load_generators().items():
                     self.shared[alias] = Shared((item.kind,), item.family, generator=item,
-                                                note=item.note)
+                                                note=item.note, account=item.source == "codex")
             except LLMError as exc:
                 self.config_problem = str(exc)
             self.refresh_workspaces()
@@ -177,7 +178,8 @@ class Node:
                 checks = "、".join(item.checks) or "无检查命令"
                 self.shared[alias] = Shared(
                     ("task",), spec.family if spec else "", workspace=item,
-                    note=f"用 {item.coder} 写代码；{checks}")
+                    note=f"用 {item.coder} 写代码；{checks}",
+                    account=spec is None or spec.is_cli)
 
     def add_workspace(self, item: Workspace) -> None:
         taken = self.shared.get(item.name)
@@ -272,7 +274,10 @@ class Node:
         self.limit = last.get("limit", self.limit)
         for alias in last.get("shared", []):
             if alias in self.shared:
-                self.set_shared(alias, True)
+                try:
+                    self.set_shared(alias, True)
+                except RoomError:
+                    pass  # 换房间后没有重新确认是自己的电脑
         threading.Thread(target=self._rejoin_loop, daemon=True).start()
 
     def _rejoin_loop(self) -> None:
@@ -330,8 +335,22 @@ class Node:
             threading.Thread(target=target, args=(client, self.generation), daemon=True).start()
 
     def _reset_accept(self) -> None:
-        settings.save(
-            {k: False for k in settings.OPTIONS if k.startswith("accept_")}, self.home)
+        settings.save({settings.OWN_DEVICES: False, **{
+            k: False for k in settings.OPTIONS if k.startswith("accept_")}}, self.home)
+        self._stop_accounts()
+
+    def _own(self) -> bool:
+        return settings.enabled(settings.OWN_DEVICES, self.home)
+
+    def _stop_accounts(self) -> None:
+        """不再是自己的电脑：收回用账号的模型和生成器，停掉正在替别人跑的。"""
+        with self.lock:
+            for alias, item in self.shared.items():
+                if item.account and not item.workspace:
+                    item.state = "off"
+                    for job in self.incoming:
+                        if job.agent == alias:
+                            self._stop(job, "refused")
 
     def quit_room(self) -> None:
         """人主动离开：不再自动回来，自动同意也一起关掉。"""
@@ -389,6 +408,10 @@ class Node:
                 item.state = "off"
                 self._remember()
                 return
+            if item.account and not item.workspace and not self._own():
+                # 各家的个人账号都不许给别人用，工位则是本人用自己的账号干活
+                raise RoomError(f"{alias} 用的是你的账号，服务条款不许给别人用。"
+                                "房间里全是你自己的电脑时，先勾选确认；和别人协作请共享本地模型")
             if item.state != "off":
                 return
             item.state, item.error = "testing", ""
@@ -484,11 +507,17 @@ class Node:
             shared.busy = True
             item.free = rework
             self.used += not rework
-            if settings.enabled(f"accept_{group}", self.home) or (item.sender, group) in self.trusted:
+            auto = settings.enabled(f"accept_{group}", self.home) or (item.sender, group) in self.trusted
+            if auto and self._may_skip(item):
                 item.allowed = True
                 item.decided.set()
             self.incoming = [*self.incoming[-49:], item]
         threading.Thread(target=self._serve, args=(client, item, shared), daemon=True).start()
+
+    def _may_skip(self, item: Incoming) -> bool:
+        """能不能不问人。用账号的能力，只有替自己的电脑跑时才行。"""
+        found = self.shared.get(item.agent)
+        return found is not None and (not found.account or self._own())
 
     def _report(self, client: RoomClient, item: Incoming, state: str, text: str = "") -> bool:
         """返回 False 表示对方不要这个结果了。断网时先当作还要。"""
@@ -617,9 +646,13 @@ class Node:
     def change_settings(self, changes: dict[str, bool]) -> None:
         with self.lock:
             now = settings.save(changes, self.home)
+            if changes.get(settings.OWN_DEVICES) is False:
+                self.trusted.clear()
+                self._stop_accounts()
+                self._remember()
             for job in self.incoming:  # 已经在等的也一起放行
                 group = settings.ACCEPT_GROUP.get(job.kind, "")
-                if job.state == "waiting" and not job.decided.is_set() and now.get(f"accept_{group}"):
+                if job.state == "waiting" and not job.decided.is_set() and now.get(f"accept_{group}") and self._may_skip(job):
                     job.allowed = True
                     job.decided.set()
 
@@ -637,6 +670,8 @@ class Node:
             return
         with self.lock:
             group = settings.ACCEPT_GROUP.get(item.kind, "")
+            if choice == "always" and not self._may_skip(item):
+                choice = "once"
             if choice == "always":
                 self.trusted.add((item.sender, group))
             same = [j for j in self.incoming if j.state == "waiting" and not j.decided.is_set()
@@ -664,6 +699,7 @@ class Node:
                     {
                         "alias": a, "family": s.family, "state": s.state, "busy": s.busy,
                         "done": s.done, "error": s.error, "kinds": s.kinds, "note": s.note,
+                        "account": s.account, "workspace": s.workspace is not None,
                         "notes": global_notes(a.split("-")[0]) if s.spec or s.generator else "",
                     }
                     for a, s in self.shared.items()

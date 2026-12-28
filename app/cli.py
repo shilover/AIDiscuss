@@ -664,7 +664,7 @@ def unattended(
 def gui(
     no_browser: bool = typer.Option(False, "--no-browser", help="只显示网址，不自动打开浏览器"),
 ) -> None:
-    """打开图形界面：看进度、开房间、和朋友共用模型。"""
+    """打开图形界面：看进度、开房间、和其他电脑协作。"""
     _boot()
     from .gui import run_gui
 

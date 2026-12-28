@@ -108,15 +108,27 @@ git-ignored. Leave out `.env` and `sessions/` when you share the folder.
 & $aid gui
 ```
 
-Opens a page in your browser that only this computer can reach. Use it to start work, follow progress, approve lists, read changes written by others, pick assets, and connect with friends. Work started from the command line shows up there too. The interface is in Chinese.
+Opens a page in your browser that only this computer can reach. Use it to start work, follow progress, approve lists, read changes written by others, pick assets, and connect with other computers. Work started from the command line shows up there too. The interface is in Chinese.
 
-## Working with friends
+## Working across computers
 
-**Only connect with people you trust or project partners.** They and the host can see the requirements and code you send, and they can use the models you share.
+This is mainly for making **your own computers** work together. You can also connect with project partners you trust. They and the host can see the requirements and code you send.
 
-1. One person hosts (**自己开房间**) and sends the invite code to the others, who paste it and join (**加入**).
-2. Anyone willing to lend a model ticks it under **共享我的模型**. Nothing is shared by default.
-3. The room shows who is online, what each person shares, what is busy, and everyone's progress.
+1. One computer hosts (**自己开房间**). Paste its invite code on the others and join (**加入**).
+2. Tick what to share under **共享我的模型**. Nothing is shared by default.
+3. The room shows who is online, what each computer shares, what is busy, and everyone's progress.
+
+### Accounts are for their owner only
+
+The terms of Claude, ChatGPT (Codex), DeepSeek and similar services do not allow making a personal account available to someone else, and running a friend's requests on your account counts. So:
+
+| Who is in the room | What you can share |
+| --- | --- |
+| Only your own computers | Everything. First tick **房间里全是我自己的电脑** ("every computer in this room is mine"); you confirm again in each new room |
+| Other people | Local models; your own API, if the provider's terms allow it |
+| Other people, each using their own account | Use the cluster below: everyone signs in to their own account, works on their own computer, and accepts each task by hand |
+
+For your own use too: do not use several accounts to get around usage limits, do not keep several computers running flat out for long periods, and check that the provider supports your region. Terms change, so check the official sites; this is our reading, not legal advice.
 
 **Connecting**: only the host has to be reachable, on TCP port 8765 by default, however many people join.
 
@@ -129,7 +141,7 @@ Opens a page in your browser that only this computer can reach. Use it to start 
 
 | | Basic: join the discussion | Middle: help write code | Advanced: cluster |
 | --- | --- | --- | --- |
-| What the friend does | proposes, challenges, reviews | sends back edited files | codes, runs checks and pushes a branch on their own computer |
+| What the other side does | proposes, challenges, reviews | sends back edited files | codes, runs checks and pushes a branch on their own computer |
 | What they prepare | a shared model | a shared model | a registered **workspace (工位)**: local repo, coding model, check commands, common git remote |
 | What they can reach | only the text you send | only the files in the task | the whole repository |
 | How to use it | pick under **谁来参加**, or `--role skeptic=Alex/codex` | `--team auto` or `--team Alex/codex` | same, plus `--remote origin` |
@@ -140,6 +152,7 @@ Whoever writes the code, changes land in the initiator's isolated directory and 
 
 - **You read other people's code before it runs**, because the check commands execute it on your computer.
 - **Registering a workspace amounts to letting others run code on your computer**: your model edits the repo according to their task, then your check commands run. Only do this for people you fully trust.
+- **A workspace that codes with an account never accepts work automatically** unless you confirmed that every computer is yours; you approve each task.
 - The cluster pushes branches starting with `aidiscuss/` to the common remote. Anyone who can read the remote sees them, and they may trigger its CI.
 - Room members cannot change `.git*`, hook directories or CI configuration.
 
@@ -166,7 +179,7 @@ Each step can be set to stop asking you. **Everything is off by default.** Tick 
 | `accept_ask` / `accept_code` / `accept_asset` / `accept_task` | requests from others to ask / edit code / generate assets / use your workspace are accepted automatically |
 | `rejoin` | returns to the room and restores sharing after a drop or restart; the invite code stays the same |
 
-The four `accept_` settings apply to the current room only and turn off when you leave or change rooms. Keep the GUI open and the computer awake. Lending stops when the run limit is reached, so raise it first for long sessions.
+The four `accept_` settings apply to the current room only and turn off when you leave or change rooms. For models and workspaces that use an account, they only take effect after you confirm that every computer in the room is yours. Keep the GUI open and the computer awake. Lending stops when the run limit is reached, so raise it first for long sessions.
 
 From requirement to finished code:
 
