@@ -22,9 +22,14 @@ class GitError(RuntimeError):
 
 def git(cwd: Path, *args: str, check: bool = True) -> str:
     # 文件名里的 [ ] * 按字面处理；check-ignore 不支持这个选项
-    literal = [] if args[0] == "check-ignore" else ["--literal-pathspecs"]
+    command = args[0]
+    for before, item in zip(args[::2], args[2::2]):  # 跳过前面的 -c 名=值
+        if before != "-c":
+            break
+        command = item
+    literal = [] if command == "check-ignore" else ["--literal-pathspecs"]
     # 暂存、取回这类操作不触发钩子：钩子可能调用工作目录里刚写入、还没人看过的脚本
-    hooks = [] if args[0] in ("commit", "push", "worktree", "config") else [
+    hooks = [] if command in ("commit", "push", "worktree", "config") else [
         "-c", f"core.hooksPath={os.devnull}"]
     argv = [
         "git", *literal, *hooks,
@@ -36,7 +41,7 @@ def git(cwd: Path, *args: str, check: bool = True) -> str:
     except FileNotFoundError as exc:
         raise GitError("找不到 git，请先安装并加入 PATH") from exc
     except subprocess.TimeoutExpired as exc:
-        raise GitError(f"git {args[0]} 超过 {GIT_TIMEOUT} 秒没有结束") from exc
+        raise GitError(f"git {command} 超过 {GIT_TIMEOUT} 秒没有结束") from exc
     if check and code != 0:
         detail = (err or out).decode("utf-8", errors="replace").strip()[-600:]
         raise GitError(f"git {' '.join(args[:2])} 失败: {detail}")
