@@ -191,6 +191,7 @@ def index_counterexamples(history: list[Any]) -> list[dict[str, Any]]:
                     "failure": ce.failure,
                     "evidence": list(ce.evidence),
                     "verdict": ce.verdict,
+                    "by": ce.by,
                 }
             )
     return items
@@ -220,7 +221,8 @@ def render_history(
         for entry in indexed.get(i, []):
             ev = f" 依据: {', '.join(entry['evidence'])}" if entry["evidence"] else ""
             lines.append(
-                f"  - [{entry['id']}] 场景: {entry['scenario']} / 失败: {entry['failure']}{ev}"
+                f"  - [{entry['id']}]" + (f"（{entry['by']} 提出）" if entry["by"] else "")
+                + f" 场景: {entry['scenario']} / 失败: {entry['failure']}{ev}"
             )
         if len(lines) == 1:
             lines.append("  （无）")

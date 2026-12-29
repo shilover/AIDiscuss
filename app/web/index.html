@@ -135,7 +135,9 @@ summary { cursor: pointer; }
           <div class="row top"><label class="inline"><input type="checkbox" id="team">把任务分给房间里能写代码的人</label></div>
           <div id="remoteRow" hidden><label for="remote">共用的 git 远端名，用于派给别人的工位；不填则对方只回传文件</label><input id="remote" autocomplete="off" placeholder="origin"></div>
         </div>
-        <details class="top" id="rolesBox"><summary>谁来参加讨论</summary><div id="roles"></div></details>
+        <details class="top" id="rolesBox"><summary>谁来做什么（可以换）</summary>
+          <p class="dim">默认是 setup 按这台电脑能用的模型分好的，这里只改这一次。想一直用新的分工，改 .env 里 ROLE_ 开头的几行，或重新运行 setup。挑错和验收可以选几个，各看各的，再合并结果。</p>
+          <div id="roles"></div><div id="execRoles" hidden></div></details>
         <p class="warn" id="remoteNote" hidden></p>
         <div class="row top"><button class="main" id="start">开始</button></div>
       </div>
@@ -151,7 +153,7 @@ const $ = id => document.getElementById(id);
 const token = location.hash.slice(1);
 const KIND = {ask: "回答", code: "改代码", image: "生成图片", audio: "生成音频", task: "在我的仓库里完成任务"};
 const CAN = {ask: "回答", code: "改代码", image: "图片", audio: "音频", task: "工位"};
-const ROLE = {architect: "架构", implementer: "实现", skeptic: "挑错", tester: "测试", judge: "裁决", host: "主持", scout: "选文件", reviewer: "验收", splitter: "拆任务"};
+const ROLE = {architect: "架构", implementer: "实现", skeptic: "挑错", tester: "测试", judge: "裁决", host: "主持", scout: "选文件", coder: "写代码", reviewer: "验收", splitter: "拆任务"};
 const STATUS = {running: "进行中", done: "完成", attention: "需要你处理", failed: "已停止"};
 const JOB = {running: "正在跑", done: "完成", failed: "失败", refused: "已拒绝", cancelled: "对方取消了"};
 let last = "", lost = false;
@@ -326,23 +328,43 @@ function render(s) {
 
   const remote = online.filter(m => m.id !== me).flatMap(m => m.agents.filter(a => a.kinds.includes("ask")).map(a => `${m.name}/${a.alias}`));
   const options = [...s.models, ...remote];
-  if ($("roles").dataset.options !== options.join("\n")) {
-    const chosen = pickedRoles();
-    $("roles").dataset.options = options.join("\n");
-    $("roles").replaceChildren(...s.role_names.flatMap(role => {
-      const select = el("select", {id: "role-" + role}, ...options.map(o => el("option", {value: o, textContent: o})));
-      select.dataset.role = role;
-      const want = options.includes(chosen[role]) ? chosen[role] : s.roles[role];  // 选过的人离线了就回到默认
-      if (options.includes(want)) select.value = want;
-      select.addEventListener("change", remoteNote);
-      return [el("label", {htmlFor: select.id, textContent: roleName(role)}), select];
-    }));
+  const key = [...options, "", ...s.writers].join("\n");
+  if ($("roles").dataset.options !== key) {
+    const chosen = pickedRoles(true);
+    $("roles").dataset.options = key;
+    for (const [box, names] of [["roles", s.role_names], ["execRoles", s.exec_roles]])
+      $(box).replaceChildren(...names.flatMap(role => roleField(role, role === "coder" ? s.writers.filter(w => s.models.includes(w)) : options, chosen[role], s)));
     remoteNote();
   }
 }
-const pickedRoles = () => Object.fromEntries([...document.querySelectorAll("#roles select")].map(x => [x.dataset.role, x.value]));
+function roleField(role, options, chosen, s) {
+  const list = text => (text || "").split(",").filter(a => options.includes(a));
+  const want = list(chosen).length ? list(chosen) : list(s.roles[role]);  // 选过的人离线了就回到默认
+  if (!s.multi_roles.includes(role)) {
+    const select = el("select", {id: "role-" + role}, ...options.map(o => el("option", {value: o, textContent: o})));
+    select.dataset.role = role;
+    if (want.length) select.value = want[0];
+    select.addEventListener("change", remoteNote);
+    return [el("label", {htmlFor: select.id, textContent: roleName(role)}), select];
+  }
+  const boxes = options.map(o => {
+    const box = el("input", {type: "checkbox", value: o, checked: want.includes(o)});
+    box.dataset.role = role;
+    box.addEventListener("change", () => { if (!boxes.some(b => b.checked)) box.checked = true; remoteNote(); });  // 至少留一个
+    return box;
+  });
+  const row = el("div", {className: "row"}, ...boxes.map(b => el("label", {className: "inline"}, b, el("span", {textContent: b.value}))));
+  row.setAttribute("role", "group"); row.setAttribute("aria-label", roleName(role));
+  return [el("label", {textContent: roleName(role) + "（可多选）"}), row];
+}
+function pickedRoles(all = false) {
+  const picked = {}, where = all || $("mode").value === "all" ? "#rolesBox" : "#roles";
+  for (const x of document.querySelectorAll(`${where} select, ${where} input:checked`))
+    picked[x.dataset.role] = picked[x.dataset.role] ? picked[x.dataset.role] + "," + x.value : x.value;
+  return picked;
+}
 function remoteNote() {
-  const names = [...new Set(Object.values(pickedRoles()).filter(v => v.includes("/")))];
+  const names = [...new Set(Object.values(pickedRoles()).flatMap(v => v.split(",")).filter(v => v.includes("/")))];
   $("remoteNote").hidden = !names.length;
   $("remoteNote").textContent = `需求和相关代码会发给 ${names.join("、")}，由房主转发。`;
 }
@@ -378,7 +400,7 @@ $("own").addEventListener("change", e => {
 $("limit").addEventListener("change", () => act(null, "limit", {limit: $("limit").value}));
 function fields() {
   const mode = $("mode").value;
-  $("allFields").hidden = mode !== "all"; $("rolesBox").hidden = mode === "assets"; $("remoteRow").hidden = !$("team").checked;
+  $("allFields").hidden = mode !== "all"; $("rolesBox").hidden = mode === "assets"; $("execRoles").hidden = mode !== "all"; $("remoteRow").hidden = !$("team").checked;
   if (mode === "assets") $("remoteNote").hidden = true; else remoteNote();
 }
 $("mode").addEventListener("change", fields); $("team").addEventListener("change", fields); fields();

@@ -38,25 +38,31 @@ are what make the cross-checking worthwhile.
 | scout | deepseek | pick relevant files from the file list |
 | architect | claude | target structure, interfaces and data changes |
 | implementer | deepseek | per-file change list, compatibility |
-| skeptic | **gemini** | **counterexamples only** - proposes nothing, concludes nothing |
+| skeptic | **gemini** | **counterexamples only** - proposes nothing, concludes nothing; accepts several models |
 | tester | deepseek | test cases and pass criteria |
 | host | deepseek | decide convergence, surface unresolved disagreements |
 | judge | claude | adjudicate disagreements, rule on counterexamples, final plan |
 | splitter | claude | split the plan into tasks (`split`) |
 | coder | deepseek | write code (`execute`); must be the dsh, codex or claude CLI |
-| reviewer | claude | review code (`execute`); must be a different vendor from the coder |
+| reviewer | claude | review code (`execute`); must be a different vendor from the coder; accepts several models |
 
 Design intent: **proposers (claude/deepseek) and the reviewer (gemini) come from different
 model families**, which avoids self-agreement; Gemini only does narrow work and never
 adjudicates.
 
-These are the defaults when every model is available. `setup` reassigns roles to the models
-that actually work on your machine and writes them to `.env`; you can also edit it by hand:
+These are the defaults before you run `setup`. `setup` reassigns roles to the models that
+actually work on your machine and writes them to `.env`. With two or more vendors, two of them
+each propose a design and **critique each other**; review goes to vendors other than the coder,
+two at most.
+
+**Any role can be moved** to another model that works on this computer. For one run: open
+**谁来做什么** in the GUI, or pass `--role`. For good: edit `.env`:
 
 ```
 ROLE_ARCHITECT=sonnet     # use agy's Claude
 ROLE_JUDGE=opus           # stronger adjudication
-ROLE_SKEPTIC=gpt          # use agy's GPT
+ROLE_SKEPTIC=codex,deepseek   # both critique; findings are merged and labelled
+ROLE_REVIEWER=codex,claude    # both review; a blocking issue from either must be fixed
 ```
 
 ## Quick start
@@ -80,7 +86,7 @@ models work and assigns roles. Re-run it after changing machine, directory or ac
 Then, from any directory:
 
 ```powershell
-$aid = "$HOME\.agents\skills\aidiscuss\scripts\aidiscuss.cmd"   # macOS / Linux: aidiscuss.sh next to it
+$aid = "$HOME\.agents\skills\aidiscuss\scripts\aidiscuss.cmd"
 
 & $aid discuss --repo . --file requirement.md   # 1. discuss; prints the session directory
 & $aid split   --session <session> --check "npm test" --setup "npm ci"   # 2. split into tasks
@@ -101,6 +107,36 @@ Stop after step 1 if you only want a plan.
 
 Accounts and keys live only in each CLI's own login state and your local `.env`, which is
 git-ignored. Leave out `.env` and `sessions/` when you share the folder.
+
+On macOS / Linux set an alias and read `& $aid` below as `aid`:
+
+```bash
+alias aid="$HOME/.agents/skills/aidiscuss/scripts/aidiscuss.sh"
+aid discuss --repo . --file requirement.md
+```
+
+## Supported systems
+
+The goal is full support for Windows, macOS and Linux from one code base. Verified so far:
+
+| | Windows | macOS | Linux |
+| --- | --- | --- | --- |
+| Installer | ✅ tested | written, untested | written, untested |
+| Discuss, code, review | ✅ with real models | untested | untested |
+| GUI, several computers | ✅ two instances on one machine | untested | untested |
+| Codex images, ComfyUI | ✅ tested | untested | untested |
+
+Planned:
+
+1. Get `.github/workflows/test.yml` passing on all three. It installs with the scripts, then runs the four
+   suites; no model is called.
+2. Log in to `codex`, `claude` and `dsh` on real macOS and Linux machines and run one full discussion and
+   execution on each.
+3. Confirm on macOS and Linux that discussions are read-only and shared models cannot read local files. Each
+   CLI sandboxes differently per system, so the Windows results do not carry over.
+4. Connect two real computers, including across different systems.
+5. Headless Linux servers: an easy way to open the GUI from another computer. For now, forward the port over SSH.
+6. ComfyUI and local music models on macOS and Linux.
 
 ## GUI
 
@@ -199,7 +235,8 @@ Without `approve`, it stops after splitting and waits for you.
 
 **Images and audio**: copy `generators.example.json` to `generators.json` and edit it. ComfyUI and any local model with a command line are supported.
 
-- ComfyUI: export the workflow in API format and replace the values with `{prompt}`, `{width}`, `{height}`, `{seed}`, `{seconds}`.
+- ComfyUI: start it first. SDXL-type models can use the bundled `workflows/sdxl.json`; set `ckpt_name` to your model file. For other models, export the workflow in API format and replace the values with `{prompt}`, `{width}`, `{height}`, `{seed}`, `{seconds}`.
+- `native` is the side length the model is good at, 1024 for SDXL: images are drawn at that size, then scaled to what was asked. SDXL does not understand Chinese; write asset descriptions in English.
 - Command line: read the description from `{prompt_file}` and write the result to `{out}`.
 
 ## Making assets
@@ -504,12 +541,13 @@ takes about **40-60 minutes**.
   room members take part
 - Model review does not replace reading the diff yourself, especially where tests are missing
 - `claude` and `agy` are wired up from their documentation; on 2026-12-28 account status on the
-  development machine prevented verifying them end to end. `install.sh` has not been tested on
-  macOS / Linux yet either
+  development machine prevented verifying them end to end
+- macOS / Linux are untested; see [Supported systems](#supported-systems)
 - Rooms have only been tested with two separate processes on one computer, not across two machines or
   the internet; sharing `claude` is untested because of the account issue above
-- ComfyUI and command-line generators have only been tested with fake programs, not with real local
-  image or music models
+- ComfyUI has produced a real image with one SDXL-type model (6 GB VRAM, about 4 minutes including
+  model loading); command-line generators and music models have only been tested with fake programs
+- Several reviewers at once has only been tested with fake models
 - Cluster mode does not preserve changes to executable permissions
 - In one trial on a small feature, discuss + execute took 18 model calls versus 1 for a single
   agent. For small changes, a single agent is the better deal

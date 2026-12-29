@@ -22,7 +22,7 @@ from rich.console import Console
 
 from . import gitops, patch, progress, settings
 from .cluster import TaskOrder, TaskReport, hooks_dir, remote_id
-from .config import ModelSpec
+from .config import ModelSpec, aliases_of
 from .context import validate_evidence
 from .gitops import GitError
 from .patch import Changes, CodePatch, PatchError
@@ -31,7 +31,7 @@ from .orchestrator import Usage, _headline, _load_history, _load_legacy_state
 from .prompts import SYSTEM, index_counterexamples, render_speech, render_task
 from .remote import request
 from .room import RoomClient, RoomError
-from .schemas import Judgment, ReviewReport, Speech, Task, TaskPlan
+from .schemas import Judgment, ReviewIssue, ReviewReport, Speech, Task, TaskPlan
 
 console = Console()
 
@@ -378,10 +378,30 @@ def write_tasks_md(session: Path, payload: dict[str, Any]) -> None:
 # ---------------------------------------------------------------- 确认
 
 
-def call_range(count: int) -> tuple[int, int]:
-    """预计模型调用次数：每个任务 2 次起，加上返工和总验收。"""
-    final = 1 if count > 1 else 0
-    return 2 * count + final, 2 * (MAX_REWORK + 1) * count + final
+def call_range(count: int, reviewers: int = 1) -> tuple[int, int]:
+    """预计模型调用次数：每个任务写一次、每家验收一次，加上返工和总验收。"""
+    final = reviewers if count > 1 else 0
+    each = 1 + reviewers
+    return each * count + final, each * (MAX_REWORK + 1) * count + final
+
+
+def merge_reviews(reports: list[tuple[str, ReviewReport]], ce_ids: list[str]) -> ReviewReport:
+    """把几家的验收合成一份：谁提出的硬伤都算，反例只要有一家说没防住就算没防住。"""
+    if len(reports) == 1:
+        return reports[0][1]
+    merged = ReviewReport(
+        summary="；".join(f"{name}：{r.summary}" for name, r in reports if r.summary))
+    for name, report in reports:
+        for issue in report.issues:
+            merged.issues.append(issue.model_copy(update={"text": f"[{name}] {issue.text}"}))
+    for ce in ce_ids:
+        said = [(name, c) for name, r in reports for c in r.counterexamples if c.id == ce]
+        if not said:
+            continue
+        name, check = next(((n, c) for n, c in said if not c.covered), said[0])
+        merged.counterexamples.append(
+            check.model_copy(update={"reason": f"[{name}] {check.reason}"}))
+    return merged
 
 
 def approve_session(
@@ -557,7 +577,7 @@ class Executor:
         self.lock = asyncio.Lock()       # 隔离目录一次只给一个任务用
         self.push_lock = asyncio.Lock()
         self.coder = models[roles["coder"]]
-        self.reviewer = models[roles["reviewer"]]
+        self.reviewers = [models[a] for a in aliases_of(roles["reviewer"])]
         self.usage = usage
         self.payload = _read_json(session / TASKS_FILE)
         self.tasks = [Task(**raw) for raw in self.payload["tasks"]]
@@ -771,11 +791,59 @@ class Executor:
             parts.append(f"## {name[len(self.prefix):]}\n{numbered}")
         return "\n\n".join(parts)
 
+    def writer_families(self, tasks: list[Task]) -> set[str]:
+        """这些任务的代码是哪几家写的。"""
+        names = [self.assignee(task) for task in tasks]
+        return {self.coder.family if not name else (self.team.get(name) or {}).get("family", "")
+                for name in names}
+
+    def reviewers_for(self, tasks: list[Task]) -> list[ModelSpec]:
+        """写代码的那家不验收自己的代码；只有一家可用时没得选。"""
+        wrote = self.writer_families(tasks)
+        return [r for r in self.reviewers if r.family not in wrote] or self.reviewers
+
     async def review(
-        self, scope: str, diff: str, checks: str, ce_ids: list[str]
+        self, scope: str, diff: str, checks: str, ce_ids: list[str], tasks: list[Task]
     ) -> tuple[ReviewReport, list[str]]:
-        """返回 (验收报告, 必须修正的问题)。没有有效依据的问题降为参考。"""
-        partial = len(diff) > DIFF_LIMIT and self.reviewer.is_remote
+        """几家同时验收，再合并。返回 (验收报告, 必须修正的问题)。"""
+        reviewers = self.reviewers_for(tasks)
+        results = await asyncio.gather(
+            *(self._review_one(r, scope, diff, checks, ce_ids) for r in reviewers),
+            return_exceptions=True,
+        )
+        reports: list[tuple[str, ReviewReport]] = []
+        failed: list[tuple[str, BaseException]] = []
+        for reviewer, result in zip(reviewers, results):
+            if isinstance(result, BaseException):
+                failed.append((reviewer.alias, result))
+            else:
+                reports.append((reviewer.alias, result))
+        for _, exc in failed:  # 只容忍模型自己出错，而且至少要有一家验收过
+            if not reports or not isinstance(exc, (LLMError, ValueError)):
+                raise exc
+        report = merge_reviews(reports, ce_ids)
+        for alias, exc in failed:
+            console.print(f"  {alias} 没能验收：{exc}", style="yellow", markup=False)
+            report.issues.append(ReviewIssue(
+                text=f"{alias} 这次没能验收，结论只来自 {'、'.join(n for n, _ in reports)}",
+                severity="minor"))
+        blocking = [f"{i.text}（{', '.join(i.evidence)}）"
+                    for i in report.issues if i.severity == "blocking"]
+        answered = {c.id: c for c in report.counterexamples}
+        for ce in ce_ids:
+            check = answered.get(ce)
+            if check is None:
+                blocking.append(f"反例 {ce} 没有得到验收结论，请确认已经防住")
+            elif not check.covered:
+                blocking.append(f"反例 {ce} 没有防住：{check.reason}")
+        report.verdict = "changes" if blocking else "pass"
+        return report, blocking
+
+    async def _review_one(
+        self, reviewer: ModelSpec, scope: str, diff: str, checks: str, ce_ids: list[str]
+    ) -> ReviewReport:
+        """一家的验收。没有有效依据的问题降为参考。"""
+        partial = len(diff) > DIFF_LIMIT and reviewer.is_remote
         if len(diff) > DIFF_LIMIT:
             diff = diff[:DIFF_LIMIT] + "\n…（diff 过长已截断，请直接阅读当前目录里的文件）"
         prompt = "\n".join(
@@ -787,34 +855,30 @@ class Executor:
                 "# diff", diff,
             ]
         )
-        if self.reviewer.is_remote:
+        if reviewer.is_remote:
             files = self.changed_file_text()
             partial = partial or OMITTED in files
             prompt += "\n\n" + files
         self.usage.add(SYSTEM["reviewer"], prompt)
-        step = progress.current.begin("验收", self.reviewer.alias)
-        report = await complete_json(
-            self.reviewer, SYSTEM["reviewer"], prompt, ReviewReport, cwd=self.workdir
-        )
-        blocking: list[str] = []
+        step = progress.current.begin("验收", reviewer.alias)
+        try:
+            report = await complete_json(
+                reviewer, SYSTEM["reviewer"], prompt, ReviewReport, cwd=self.workdir
+            )
+        except BaseException as exc:
+            progress.current.end(step, ok=False, note=str(exc))
+            raise
         for issue in report.issues:
             issue.evidence = validate_evidence(self.workdir, issue.evidence)
             # 材料没给全时，引用不到位置不是验收者的错
             if issue.severity == "blocking" and not issue.evidence and not partial:
                 issue.severity = "minor"
                 issue.text += "（没有给出有效的代码位置，降为参考）"
-            if issue.severity == "blocking":
-                blocking.append(f"{issue.text}（{', '.join(issue.evidence)}）")
-        answered = {c.id: c for c in report.counterexamples}
-        for ce in ce_ids:
-            check = answered.get(ce)
-            if check is None:
-                blocking.append(f"反例 {ce} 没有得到验收结论，请确认已经防住")
-            elif not check.covered:
-                blocking.append(f"反例 {ce} 没有防住：{check.reason}")
-        report.verdict = "changes" if blocking else "pass"
-        progress.current.end(step, not blocking, blocking[0] if blocking else report.summary)
-        return report, blocking
+        bad = [i.text for i in report.issues if i.severity == "blocking"]
+        bad += [f"反例 {c.id} 没有防住" for c in report.counterexamples
+                if c.id in ce_ids and not c.covered]
+        progress.current.end(step, not bad, bad[0] if bad else report.summary)
+        return report
 
     async def attempt(self, task: Task, number: int, feedback: list[str]) -> list[str]:
         """实现一次并检查；返回问题列表，空表示已通过并提交。"""
@@ -874,9 +938,10 @@ class Executor:
         gitops.stage(self.worktree, self.changed(task))
         diff = gitops.staged_diff(self.workdir)
         self.log(f"{tag}.diff", diff)
-        console.print(f"  [dim]{task.id} 验收（{self.reviewer.alias}）[/dim]")
+        names = "、".join(r.alias for r in self.reviewers_for([task]))
+        console.print(f"  [dim]{task.id} 验收（{names}）[/dim]")
         report, blocking = await self.review(
-            render_task(task), diff, checks, task.counterexamples
+            render_task(task), diff, checks, task.counterexamples, [task]
         )
         self.log(f"{tag}.review.json", report.model_dump_json(indent=2))
         info["review"] = report.model_dump()
@@ -1256,7 +1321,8 @@ class Executor:
             render_task(task) for task in self.tasks
         )
         report, blocking = await self.review(
-            scope, diff, "每个任务完成时检查命令都已通过", list(dict.fromkeys(ids))
+            scope, diff, "每个任务完成时检查命令都已通过", list(dict.fromkeys(ids)),
+            self.tasks,
         )
         self.state["final_review"] = {**report.model_dump(), "problems": blocking}
         self.save()
@@ -1317,10 +1383,10 @@ class Executor:
                     f"- 仓库：`{self.repo}`",
                     f"- 隔离目录：`{state['worktree']}`",
                     f"- 分支：`{state['branch']}`，从 `{state['base'][:10]}` 开始",
-                    f"- 写代码：{self.coder.alias}；验收：{self.reviewer.alias}"
+                    f"- 写代码：{self.coder.alias}；验收：{'、'.join(r.alias for r in self.reviewers)}"
                     + ("；部分任务由联机成员完成" if self.shared else "")
                     + ("（同一厂家，验收参考价值有限）"
-                       if self.coder.family == self.reviewer.family else ""),
+                       if {r.family for r in self.reviewers} == {self.coder.family} else ""),
                     f"- 本次运行的模型调用：{self.usage.summary()}",
                 ]
             ),
@@ -1420,14 +1486,16 @@ async def execute_session(
     """执行已确认的任务清单，返回 done / attention / blocked / waiting。"""
     if not (session / TASKS_FILE).is_file():
         raise ExecuteError(f"没有 {TASKS_FILE}，请先运行 split")
-    coder, reviewer = models[roles["coder"]], models[roles["reviewer"]]
+    coder = models[roles["coder"]]
+    reviewers = [models[a] for a in aliases_of(roles["reviewer"])]
     assigned = {t.get("assignee", "") for t in _read_json(session / TASKS_FILE)["tasks"]}
     writers = {coder.alias: coder.family} if "" in assigned else {}
     writers.update({a: (team or {})[a]["family"] for a in assigned if a in (team or {})})
-    same = [name for name, family in writers.items() if family == reviewer.family]
+    same = [name for name, family in writers.items()
+            if all(r.family == family for r in reviewers)]
     if same and not allow_same_family:
         raise ExecuteError(
-            f"写代码的 {'、'.join(same)} 和验收的 {reviewer.alias} 是同一厂家，容易一起漏掉问题。\n"
+            f"写代码的 {'、'.join(same)} 和验收的 {'、'.join(r.alias for r in reviewers)} 是同一厂家，容易一起漏掉问题。\n"
             "请改 ROLE_REVIEWER；如果你只有一家可用，加 --allow-same-family 继续"
         )
     with _session_lock(session):

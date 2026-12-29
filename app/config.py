@@ -146,6 +146,10 @@ def resolve_cli(name: str) -> str:
         home / ".gemini" / "bin" / name,
         home / ".local" / "bin" / f"{name}.exe",
         home / ".local" / "bin" / name,
+        # 从桌面程序里启动时，PATH 往往不含下面这些
+        Path("/opt/homebrew/bin") / name,
+        Path("/usr/local/bin") / name,
+        home / ".npm-global" / "bin" / name,
     ]
     if name == "ollama":
         candidates.append(
@@ -412,6 +416,15 @@ def build_models() -> dict[str, ModelSpec]:
     models.update(local_specs())
     return models
 
+# 这两个角色可以填几个模型（逗号分隔），各看各的，再由程序合并
+MULTI_ROLES = ("skeptic", "reviewer")
+
+
+def aliases_of(value: str) -> list[str]:
+    """"codex,deepseek" -> ["codex", "deepseek"]"""
+    return list(dict.fromkeys(a.strip() for a in value.replace("，", ",").split(",") if a.strip()))
+
+
 # 角色 -> 模型别名，可用 ROLE_<角色>=<别名> 覆盖
 _DEFAULT_ROLES = {
     "scout": "deepseek",
@@ -449,8 +462,8 @@ def build_exec_roles() -> dict[str, str]:
 def suggest_roles(available: dict[str, ModelSpec]) -> dict[str, str]:
     """按这台机器实际可用的模型分配角色。
 
-    原则：挑错的和提方案的不同厂家，验收的和写代码的不同厂家；
-    只有一家可用时退化为全部用它，由调用方提示用户。
+    原则：两家各提方案、互相挑错，每个方案都有另一家来挑；验收的和写代码的不同厂家，
+    有几家就用几家（最多两家）。只有一家可用时退化为全部用它，由调用方提示用户。
     """
     if not available:
         return {}
@@ -481,11 +494,12 @@ def suggest_roles(available: dict[str, ModelSpec]) -> dict[str, str]:
         {family(worker), family(skeptic)},
     )
     judge = third or skeptic
+    architect = third or skeptic  # 和 implementer 不同厂家，两家都提方案
     roles = {
         "scout": worker,
-        "architect": third or worker,
+        "architect": architect,
         "implementer": worker,
-        "skeptic": skeptic,
+        "skeptic": ",".join(dict.fromkeys([skeptic, third or worker])),
         "tester": worker,
         "host": worker,
         "judge": judge,
@@ -495,11 +509,8 @@ def suggest_roles(available: dict[str, ModelSpec]) -> dict[str, str]:
     coder = next((a for a in ["deepseek", "claude", "codex"] if a in writable), None)
     if coder:
         roles["coder"] = coder
-        roles["reviewer"] = (
-            pick(
-                ["codex", "claude", "opus", "sonnet", "gemini", "gpt", "deepseek"],
-                {family(coder)},
-            )
-            or coder
-        )
+        order = ["codex", "claude", "opus", "sonnet", "gemini", "gpt", "deepseek"]
+        first = pick(order, {family(coder)})
+        second = pick(order, {family(coder), family(first)}) if first else None
+        roles["reviewer"] = ",".join(a for a in (first, second) if a) or coder
     return roles

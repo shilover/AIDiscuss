@@ -6,6 +6,7 @@ import hmac
 import json
 import os
 import secrets
+import shutil
 import socketserver
 import subprocess
 import sys
@@ -18,7 +19,7 @@ from typing import Any
 
 from . import assets, execute, settings
 from .cluster import Workspace
-from .config import build_models, build_roles, runtime_dir
+from .config import MULTI_ROLES, build_exec_roles, build_models, build_roles, runtime_dir
 from .llm import LLMError
 from .patch import PatchError
 from .node import Node
@@ -27,6 +28,7 @@ from .room import DEFAULT_PORT, RoomError
 ROOT = Path(__file__).resolve().parent.parent
 PAGE = Path(__file__).resolve().parent / "web" / "index.html"
 ROLES = ("architect", "implementer", "skeptic", "tester", "judge")
+EXEC_ROLES = ("coder", "reviewer")  # 选了"讨论并写好代码"才用到
 
 
 class _LocalServer(ThreadingHTTPServer):
@@ -109,7 +111,8 @@ class Gui:
             state = node.state()
             for task in state["tasks"]:
                 task["actions"] = _actions(task)
-            return {**state, "roles": build_roles(), "role_names": ROLES,
+            return {**state, "roles": {**build_roles(), **build_exec_roles()},
+                    "role_names": ROLES, "exec_roles": EXEC_ROLES, "multi_roles": MULTI_ROLES,
                     "models": self.models, "writers": self.writers,
                     "options": settings.OPTIONS}
         if path == "/host":
@@ -167,7 +170,10 @@ class Gui:
         if sys.platform == "win32":
             os.startfile(folder)  # type: ignore[attr-defined]
         else:
-            subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(folder)])
+            opener = "open" if sys.platform == "darwin" else "xdg-open"
+            if not shutil.which(opener):  # 没有桌面的 Linux
+                raise RoomError(f"这台电脑没有桌面程序，请自己打开：{folder}")
+            subprocess.Popen([opener, str(folder)])
 
     def _known(self, session: str) -> Path:
         """只处理进度列表里已有的会话。"""
@@ -253,7 +259,7 @@ class Gui:
             argv = ["run" if mode == "all" else "discuss", "--repo", str(repo),
                     "--rounds", str(max(1, min(int(body.get("rounds") or 2), 6)))]
             for role, alias in dict(body.get("roles") or {}).items():
-                if role in ROLES and alias:
+                if alias and (role in ROLES or (mode == "all" and role in EXEC_ROLES)):
                     argv += ["--role", f"{role}={alias}"]
         if mode == "all":
             checks = _lines(body.get("checks"))
@@ -283,6 +289,7 @@ class Gui:
             proc = subprocess.Popen(
                 argv, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                start_new_session=os.name != "nt",  # 在终端里按 Ctrl+C 关界面时，任务不受影响
             )
         try:  # 参数或模型配置有问题会立刻退出，这时还没有进度可看
             code = proc.wait(4)

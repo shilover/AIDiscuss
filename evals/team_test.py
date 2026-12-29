@@ -28,7 +28,7 @@ from app import assets, cluster, generators, gitops, patch, settings  # noqa: E4
 from app import execute as ex  # noqa: E402
 from app import remote as remote_mod  # noqa: E402
 from app.config import ModelSpec, local_specs  # noqa: E402
-from app.generators import Generator, Request, fill_workflow, generate  # noqa: E402
+from app.generators import Generator, Request, fill_workflow, generate, native_size  # noqa: E402
 from app.llm import LLMError, complete  # noqa: E402
 from app.orchestrator import Usage  # noqa: E402
 from app.patch import CodePatch, PatchError  # noqa: E402
@@ -690,6 +690,11 @@ def test_comfyui(base: Path) -> None:
     assert path.read_bytes()[:4] == b"\x89PNG"
     assert server.bodies[0][1]["prompt"]["1"]["inputs"] == {"text": '好看，竹"林', "width": 640, "s": 7}
     assert fill_workflow("{unknown}", {}) == "{unknown}"
+    assert native_size(640, 480, 0) == (640, 480)
+    assert native_size(256, 256, 1024) == (1024, 1024)
+    for size in ((1920, 1080), (300, 900), (4096, 16)):  # 面积接近 1024×1024，边长是 64 的倍数
+        w, h = native_size(*size, 1024)
+        assert w % 64 == h % 64 == 0 and 0.85 < w * h / 1024**2 < 1.15, (size, w, h)
 
 
 def test_shared_generator(base: Path) -> None:

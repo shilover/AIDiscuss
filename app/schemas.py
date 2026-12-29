@@ -33,6 +33,7 @@ class CounterExample(BaseModel):
     evidence: list[str] = Field(default_factory=list)
     verdict: Literal["valid", "invalid", "unknown"] = "unknown"
     reason: str = ""
+    by: str = ""  # 几个模型一起挑错时，记下是谁提的
 
 
 class SkepticReport(BaseModel):

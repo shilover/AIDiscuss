@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import ctypes
 import os
+import signal
 import sys
 from pathlib import Path
 from typing import Optional
@@ -12,7 +13,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from .config import build_exec_roles, build_models, build_roles, load_dotenv
+from .config import MULTI_ROLES, aliases_of, build_exec_roles, build_models, build_roles, load_dotenv
 
 
 def _setup_console() -> None:
@@ -49,6 +50,21 @@ console = Console()
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def _stop_cleanly() -> None:
+    """被 kill 或终端关闭时按 Ctrl+C 处理，否则正在跑的模型进程会留在后台继续改文件。
+
+    nohup 启动时系统已经设成忽略挂断，保持不变。
+    """
+    for name in ("SIGTERM", "SIGHUP"):
+        number = getattr(signal, name, None)
+        if number is not None and signal.getsignal(number) is signal.SIG_DFL:
+            signal.signal(number, lambda *_: signal.raise_signal(signal.SIGINT))
+
+
+if sys.platform != "win32":
+    _stop_cleanly()
+
+
 def _drop_own_pythonpath() -> None:
     """包装脚本靠 PYTHONPATH 找到本程序；不能再传给检查命令，
     否则目标项目的测试可能导入到本程序的 app 包。"""
@@ -71,6 +87,11 @@ def _boot() -> dict:
     return build_models()
 
 
+def _aliases(roles: dict[str, str]) -> list[str]:
+    """这些角色一共用到哪些模型。"""
+    return list(dict.fromkeys(a for value in roles.values() for a in aliases_of(value)))
+
+
 def _use_roles(models: dict, defaults: dict[str, str], overrides: list[str]) -> dict[str, str]:
     """应用 --role，并把用到的联机成员模型加进注册表。"""
     from .remote import add_remote_models, split_alias
@@ -83,10 +104,14 @@ def _use_roles(models: dict, defaults: dict[str, str], overrides: list[str]) -> 
             console.print(f"--role 写法不对: {item}，可用角色: {', '.join(defaults)}",
                           style="red", markup=False)
             raise typer.Exit(code=2)
+        if role not in MULTI_ROLES and len(aliases_of(alias)) > 1:
+            console.print(f"{role} 只能填一个模型；能填几个的是 {'、'.join(MULTI_ROLES)}",
+                          style="red", markup=False)
+            raise typer.Exit(code=2)
         os.environ[f"ROLE_{role.upper()}"] = alias  # 编排器从环境变量读角色
         defaults[role] = alias
     try:
-        add_remote_models(models, list(defaults.values()))
+        add_remote_models(models, _aliases(defaults))
     except RoomError as exc:
         console.print(str(exc), style="red", markup=False)
         raise typer.Exit(code=3) from exc
@@ -95,7 +120,7 @@ def _use_roles(models: dict, defaults: dict[str, str], overrides: list[str]) -> 
         console.print(f"{'、'.join(fixed)} 要直接读写你的仓库，只能用本机模型",
                       style="red", markup=False)
         raise typer.Exit(code=2)
-    remote = sorted({alias for alias in defaults.values() if split_alias(alias)})
+    remote = sorted(alias for alias in _aliases(defaults) if split_alias(alias))
     if remote:
         console.print(
             f"需求和相关代码会发给 {'、'.join(remote)}，经房主转发，由对方的模型服务商处理。",
@@ -107,7 +132,8 @@ def _use_roles(models: dict, defaults: dict[str, str], overrides: list[str]) -> 
 def _require_models(models: dict, roles: dict[str, str]) -> None:
     """角色用到的模型必须能找到；不真实调用，账号问题由 setup / doctor 检查。"""
     problems: list[str] = []
-    for role, alias in roles.items():
+    for role, alias in [(r, a) for r, value in roles.items()
+                        for a in aliases_of(value) or [value]]:
         spec = models.get(alias)
         if spec is None:
             problems.append(f"{role} 配置的模型 {alias} 不存在")
@@ -282,13 +308,15 @@ def approve(
     if (session / TASKS_MD).is_file():
         console.print((session / TASKS_MD).read_text(encoding="utf-8"), markup=False)
         roles = build_exec_roles()
-        low, high = call_range(len(_read_json(session / TASKS_FILE)["tasks"]))
+        low, high = call_range(len(_read_json(session / TASKS_FILE)["tasks"]),
+                               len(aliases_of(roles["reviewer"])))
         console.rule()
         console.print(
             f"写代码: {roles['coder']}  验收: {roles['reviewer']}  "
             f"预计模型调用 {low}~{high} 次"
         )
-        unknown = [r for r in ("coder", "reviewer") if roles[r] not in models]
+        unknown = [r for r in ("coder", "reviewer")
+                   if any(a not in models for a in aliases_of(roles[r]))]
         if unknown:
             console.print(f"[yellow]{', '.join(unknown)} 的模型配置有误，执行前请运行 setup[/yellow]")
 
@@ -461,7 +489,11 @@ def run_everything(
     discuss_roles = _use_roles(models, build_roles(), [r for r in role if r not in later])
     split_roles = _use_roles(models, {"splitter": known["splitter"]},
                              [r for r in later if r.startswith("splitter=")])
-    _require_models(models, {**discuss_roles, **split_roles})
+    # 写代码和验收的模型也先查一遍，免得讨论完了才发现用不了
+    exec_roles = _use_roles(models, {r: known[r] for r in ("coder", "reviewer")},
+                            [r for r in later if r.startswith("reviewer=")
+                             or (r.startswith("coder=") and "/" not in r)])
+    _require_models(models, {**discuss_roles, **split_roles, **exec_roles})
     members = _team(team)
 
     async def first_half() -> Path:
@@ -751,13 +783,13 @@ def doctor() -> None:
     from .setup_env import probe
 
     roles = {**build_roles(), **build_exec_roles()}
-    used = sorted(alias for alias in set(roles.values()) if alias in models)
+    used = sorted(alias for alias in _aliases(roles) if alias in models)
     console.print(f"[dim]实际会用到: {', '.join(used)}[/dim]")
 
     async def check() -> list:
         return await asyncio.gather(*(probe(alias) for alias in used))
 
-    failed = [alias for alias in set(roles.values()) if alias not in models]
+    failed = [alias for alias in _aliases(roles) if alias not in models]
     for item in asyncio.run(check()):
         if item.ok:
             console.print(f"[green]OK  {item.alias} 连通（{item.spec.transport}）[/green]")
@@ -776,12 +808,12 @@ def models_cmd() -> None:
     roles = {**build_roles(), **build_exec_roles()}
     table = Table("角色", "模型别名", "传输", "端点")
     for role, alias in roles.items():
-        spec = models.get(alias)
+        specs = [models.get(a) for a in aliases_of(alias)]
         table.add_row(
             role,
             alias,
-            spec.transport if spec else "-",
-            (spec.describe()[:46] if spec else "未定义"),
+            "\n".join(spec.transport if spec else "-" for spec in specs),
+            "\n".join(spec.describe()[:46] if spec else "未定义" for spec in specs),
         )
     console.print(table)
 

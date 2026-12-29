@@ -13,4 +13,5 @@ _run_*.log
 requirements/*
 !requirements/_template.md
 generators.json
-workflows/
+workflows/*
+!workflows/sdxl.json

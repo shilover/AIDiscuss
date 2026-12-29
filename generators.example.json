@@ -5,7 +5,8 @@
       "kind": "image",
       "note": "本机 ComfyUI",
       "comfyui": "http://127.0.0.1:8188",
-      "workflow": "workflows/sdxl.json"
+      "workflow": "workflows/sdxl.json",
+      "native": 1024
     },
     {
       "name": "music",

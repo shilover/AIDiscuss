@@ -23,7 +23,7 @@ sys.path.insert(0, str(ROOT))
 
 from app import execute as ex  # noqa: E402
 from app import gitops  # noqa: E402
-from app.config import ModelSpec, build_models, suggest_roles  # noqa: E402
+from app.config import ModelSpec, aliases_of, build_models, suggest_roles  # noqa: E402
 from app.llm import LLMError, _build_cli_invocation, run_process  # noqa: E402
 from app.orchestrator import Usage, _dump_history  # noqa: E402
 from app.schemas import (  # noqa: E402
@@ -327,6 +327,73 @@ def test_review_blocks_and_evidence(base: Path) -> None:
     assert "真问题" in case.coder_calls[1] and "编造的问题" not in case.coder_calls[1]
 
 
+def test_several_reviewers(base: Path) -> None:
+    """几家同时验收：谁提的硬伤都要改，写代码的那家不参加，一家出错不影响另一家。"""
+    case = Case(base, "several", [TASK1]).ready()
+    models, roles = case.models()
+    seen: list[str] = []
+
+    def second(user: str, cwd: Path | None) -> dict:
+        seen.append("r2")
+        if len(seen) == 1:
+            return {**passing(user), "issues": [
+                {"text": "第二家发现的", "evidence": ["src/calc.py:1"], "severity": "blocking"}]}
+        if len(seen) == 2:
+            raise LLMError("额度用完")
+        return passing(user)
+
+    def own(user: str, cwd: Path | None) -> dict:
+        raise AssertionError("写代码的那家不能验收自己的代码")
+
+    models["r2"] = SimpleNamespace(**{**vars(models["r"]), "alias": "r2", "family": "z", "run": second})
+    models["c2"] = SimpleNamespace(**{**vars(models["r"]), "alias": "c2", "family": "a", "run": own})
+    roles["reviewer"] = "r, r2，c2"
+    status = asyncio.run(ex.execute_session(
+        case.session, models=models, roles=roles, usage=Usage()))
+    assert status == "done", case.result
+    assert len(case.coder_calls) == 2 and "[r2] 第二家发现的" in case.coder_calls[1]
+    assert len(case.review_calls) == 2 and len(seen) == 2
+    assert "r2 这次没能验收" in case.result and "r、r2、c2" in case.result
+
+
+def test_merge_reviews(base: Path) -> None:
+    def report(covered: bool) -> ex.ReviewReport:
+        return ex.ReviewReport(summary="x", counterexamples=[{"id": "CE-1", "covered": covered}])
+
+    for first, last in ((True, False), (False, True)):
+        merged = ex.merge_reviews([("a", report(first)), ("b", report(last))], ["CE-1", "CE-2"])
+        assert [(c.id, c.covered) for c in merged.counterexamples] == [("CE-1", False)]
+    assert ex.merge_reviews([("a", report(True)), ("b", ex.ReviewReport())], ["CE-1"]).counterexamples[0].covered
+
+
+def test_several_critics(base: Path) -> None:
+    from unittest.mock import patch
+
+    from app import orchestrator as orch
+
+    async def fake(spec, system, user, schema, **_):  # noqa: ANN001, ANN003
+        if schema is SkepticReport:
+            if spec.alias == "bad":
+                raise LLMError("用不了")
+            return SkepticReport(counterexamples=[
+                CounterExample(scenario=f"{spec.alias} 的反例", failure="坏", by="冒充")])
+        return Speech(role="x", proposal=spec.alias)
+
+    models = {a: SimpleNamespace(alias=a, model=a) for a in ("a", "b", "bad")}
+    roles = {"architect": "a", "implementer": "b", "tester": "b", "skeptic": "a,b,bad"}
+    ask = lambda: asyncio.run(orch._ask_all(base, models, roles, lambda role: role, Usage()))  # noqa: E731
+    with patch.object(orch, "complete_json", fake):
+        history = ask()
+        assert len(history) == 4
+        report = next(h for h in history if isinstance(h, SkepticReport))
+        assert [c.by for c in report.counterexamples] == ["a", "b"]
+        text = orch.render_history(history)
+        assert "[CE-1]（a 提出）" in text and "[CE-2]（b 提出）" in text
+        roles["skeptic"] = "a"
+        report = next(h for h in ask() if isinstance(h, SkepticReport))
+        assert report.counterexamples[0].by == "" and "提出）" not in orch.render_history([report])
+
+
 def test_remote_reviewer_gets_files(base: Path) -> None:
     case = Case(base, "remote", [TASK1]).ready()
     case.remote_review = True
@@ -513,13 +580,20 @@ def test_role_suggestions(base: Path) -> None:
         have = {n: every[n] for i, n in enumerate(names) if mask >> i & 1}
         roles = suggest_roles(have)
         families = {s.family for s in have.values()}
-        assert set(roles.values()) <= set(have), (have.keys(), roles)
+        used = {a for value in roles.values() for a in aliases_of(value)}
+        assert used <= set(have), (have.keys(), roles)
+        critics = {have[a].family for a in aliases_of(roles["skeptic"])}
         if len(families) > 1:
-            assert have[roles["skeptic"]].family != have[roles["implementer"]].family, roles
+            assert have[roles["architect"]].family != have[roles["implementer"]].family, roles
+            for role in ("architect", "implementer"):  # 每个方案都有另一家来挑
+                assert critics - {have[roles[role]].family}, roles
+            assert len(critics) == len(aliases_of(roles["skeptic"])) == 2, roles
         if any(s.can_write for s in have.values()):
             assert have[roles["coder"]].can_write
             if len(families) > 1:
-                assert have[roles["coder"]].family != have[roles["reviewer"]].family, roles
+                judges = [have[a].family for a in aliases_of(roles["reviewer"])]
+                assert have[roles["coder"]].family not in judges, roles
+                assert len(set(judges)) == len(judges) == min(2, len(families) - 1), roles
         else:
             assert "coder" not in roles
     assert suggest_roles({}) == {}

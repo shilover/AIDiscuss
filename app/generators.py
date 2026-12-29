@@ -80,6 +80,7 @@ class Generator:
     spec: ModelSpec | None = None     # codex
     url: str = ""                     # comfyui
     workflow: str = ""
+    native: int = 0                   # 模型擅长的边长，如 SDXL 是 1024；0 表示按要求的尺寸直接画
     command: tuple[str, ...] = ()     # command
     suffix: str = ""
     timeout: int = 1700
@@ -119,7 +120,7 @@ def _from_config(item: dict[str, Any], folder: Path) -> Generator:
         if not workflow.is_file():
             raise ValueError(f"{alias} 的工作流文件不存在: {item['workflow']}")
         return Generator(alias, kind, alias, "comfyui", url=str(item["comfyui"]).rstrip("/"),
-                         workflow=str(workflow), **common)
+                         workflow=str(workflow), native=int(item.get("native", 0)), **common)
     command = tuple(str(part) for part in item["command"])
     suffix = str(item.get("suffix", ".png" if kind == "image" else ".wav")).lower()
     if suffix not in SUFFIXES[kind]:
@@ -264,9 +265,19 @@ def fill_workflow(node: Any, values: dict[str, Any]) -> Any:
     return node
 
 
+def native_size(width: int, height: int, native: int) -> tuple[int, int]:
+    """保持宽高比，换算成模型擅长的面积，边长是 64 的倍数。画完由程序缩放到要求的尺寸。"""
+    if not native:
+        return width, height
+    ratio = max(0.4, min(width / height, 2.5))
+    wide = max(64, round(native * ratio**0.5 / 64) * 64)
+    return wide, max(64, round(native / ratio**0.5 / 64) * 64)
+
+
 async def _comfyui(generator: Generator, request: Request, folder: Path) -> Path:
     workflow = json.loads(Path(generator.workflow).read_text(encoding="utf-8-sig"))
-    filled = fill_workflow(workflow, dict(request.__dict__))
+    width, height = native_size(request.width, request.height, generator.native)
+    filled = fill_workflow(workflow, {**request.__dict__, "width": width, "height": height})
     deadline = time.monotonic() + generator.timeout
     try:
         async with httpx.AsyncClient(base_url=generator.url, trust_env=False, timeout=60) as client:

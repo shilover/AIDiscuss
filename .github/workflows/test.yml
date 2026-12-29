@@ -1,0 +1,53 @@
+name: test
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python: ["3.11", "3.13"]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      # 用安装脚本装，顺便验证它；不检测模型，这里没有账号
+      - name: Install (macOS / Linux)
+        if: runner.os != 'Windows'
+        run: |
+          bash skills/install.sh --skip-setup
+          "$HOME/.agents/skills/aidiscuss/scripts/aidiscuss.sh" models
+          echo "PY=$PWD/.venv/bin/python" >> "$GITHUB_ENV"
+      - name: Install (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          powershell -ExecutionPolicy Bypass -File skills\install.ps1 -SkipSetup
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & "$HOME\.agents\skills\aidiscuss\scripts\aidiscuss.cmd" models
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "PY=$PWD\.venv\Scripts\python.exe" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+      # 四套各跑各的，一套失败也看得到其他几套的结果
+      - run: '"$PY" evals/smoke_test.py'
+        shell: bash
+        if: ${{ !cancelled() }}
+      - run: '"$PY" evals/execute_test.py'
+        shell: bash
+        if: ${{ !cancelled() }}
+      - run: '"$PY" evals/room_test.py'
+        shell: bash
+        if: ${{ !cancelled() }}
+      - run: '"$PY" evals/team_test.py'
+        shell: bash
+        if: ${{ !cancelled() }}

@@ -7,11 +7,12 @@ import os
 import re
 from datetime import datetime
 from pathlib import Path
+from typing import Callable
 
 from rich.console import Console
 
 from . import progress
-from .config import ModelSpec, build_roles
+from .config import ModelSpec, aliases_of, build_roles
 from .context import (
     CONTEXT_BUDGET_CHARS,
     build_context_pack,
@@ -166,6 +167,37 @@ async def _ask_safe(
         progress.current.end(step, ok=False, note=str(exc))
         console.print(f"  [red]x {role} 失败: {exc}[/red]")
         return None
+
+
+async def _ask_all(
+    repo: Path, models: dict[str, ModelSpec], roles: dict[str, str],
+    prompt_for: Callable[[str], str], usage: Usage,
+) -> list[Speech | SkepticReport]:
+    """每个角色同时发言。几个模型一起挑错时合并成一份反例清单，注明是谁提的。"""
+    jobs = [(role, alias) for role in ROLE_ORDER for alias in aliases_of(roles[role])]
+    results = await asyncio.gather(
+        *(_ask_safe(models[alias], role, prompt_for(role), usage) for role, alias in jobs)
+    )
+    several = sum(role == "skeptic" for role, _ in jobs) > 1
+    said: list[Speech | SkepticReport] = []
+    merged: SkepticReport | None = None
+    for (role, alias), result in zip(jobs, results):
+        if result is None:
+            continue
+        if isinstance(result, Speech):
+            result.role = role
+            said.append(_validate_speech(repo, result))
+        else:
+            _validate_skeptic(repo, result)
+            for counterexample in result.counterexamples:
+                counterexample.by = alias if several else ""
+            if merged is None:
+                merged = result
+                said.append(merged)
+            else:
+                merged.counterexamples += result.counterexamples
+        console.print(f"  [green]ok[/green] {_speech_report(result)}")
+    return said
 
 
 def _collect_requests(history: list) -> list[str]:
@@ -454,27 +486,13 @@ async def _run_discussion(
     if rounds_done < 1:
         console.rule("[bold cyan]2 第 1 轮  独立立场")
         progress.current.stage("第 1 轮：各自提方案")
-        tasks = [
-            _ask_safe(
-                models[roles[role]],
-                role,
-                build_user_prompt(
-                    requirement=requirement, context_pack=context_pack, focus=FOCUS[role]
-                ),
-                usage,
-            )
-            for role in ROLE_ORDER
-        ]
-        for role, result in zip(ROLE_ORDER, await asyncio.gather(*tasks)):
-            if result is None:
-                continue
-            if isinstance(result, Speech):
-                result.role = role
-                _validate_speech(repo, result)
-            else:
-                _validate_skeptic(repo, result)
-            history.append(result)
-            console.print(f"  [green]ok[/green] {_speech_report(result)}")
+        history += await _ask_all(
+            repo, models, roles,
+            lambda role: build_user_prompt(
+                requirement=requirement, context_pack=context_pack, focus=FOCUS[role]
+            ),
+            usage,
+        )
 
         # 满足角色申请的文件（只做一次，避免无限膨胀）
         requested = existing_paths(repo, _collect_requests(history), limit=5)
@@ -500,31 +518,17 @@ async def _run_discussion(
         console.rule(f"[bold cyan]3 第 {round_no} 轮  交叉质询")
         progress.current.stage(f"第 {round_no} 轮：互相挑错")
         history_text = render_history(history, budget_chars=history_budget)
-        tasks = [
-            _ask_safe(
-                models[roles[role]],
-                role,
-                build_user_prompt(
-                    requirement=requirement,
-                    context_pack=context_pack,
-                    history=history_text,
-                    extra_context=extra_context or None,
-                    focus=CRITIQUE_FOCUS + "\n\n本轮职责重点：" + FOCUS[role],
-                ),
-                usage,
-            )
-            for role in ROLE_ORDER
-        ]
-        for role, result in zip(ROLE_ORDER, await asyncio.gather(*tasks)):
-            if result is None:
-                continue
-            if isinstance(result, Speech):
-                result.role = role
-                _validate_speech(repo, result)
-            else:
-                _validate_skeptic(repo, result)
-            history.append(result)
-            console.print(f"  [green]ok[/green] {_speech_report(result)}")
+        history += await _ask_all(
+            repo, models, roles,
+            lambda role: build_user_prompt(
+                requirement=requirement,
+                context_pack=context_pack,
+                history=history_text,
+                extra_context=extra_context or None,
+                focus=CRITIQUE_FOCUS + "\n\n本轮职责重点：" + FOCUS[role],
+            ),
+            usage,
+        )
 
         report = await _host(
             models[roles['host']],

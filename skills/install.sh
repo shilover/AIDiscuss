@@ -30,13 +30,18 @@ if [ ! -x "$PY" ]; then
   done
   if [ -z "$base" ]; then echo "需要 Python 3.11 或更新版本" >&2; exit 1; fi
   echo "创建 .venv ..."
-  "$base" -m venv "$ROOT/.venv"
+  if ! "$base" -m venv "$ROOT/.venv"; then
+    rm -rf -- "$ROOT/.venv"  # 只建了一半的环境留着，下次会误以为已经装好
+    echo "创建 .venv 失败。Debian / Ubuntu 请先运行: sudo apt install python3-venv" >&2
+    exit 1
+  fi
 fi
-if ! "$PY" -c 'import cryptography, httpx, pydantic, rich, typer' 2>/dev/null; then
+if ! "$PY" -c 'import cryptography, httpx, PIL, pydantic, rich, typer' 2>/dev/null; then
   echo "安装依赖 ..."
   "$PY" -m pip install -q -r "$ROOT/requirements.txt"
 fi
 
+chmod +x "$SOURCE/scripts/aidiscuss.sh"
 printf 'project=%s\npython=%s\n' "$ROOT" "$PY" > "$SOURCE/runtime.conf"
 for link in "${LINKS[@]}"; do
   mkdir -p "$(dirname -- "$link")"

@@ -34,22 +34,25 @@
 | scout | deepseek | 从文件列表挑相关文件 |
 | architect | claude | 目标结构、接口/数据变更 |
 | implementer | deepseek | 逐文件改动清单、兼容性 |
-| skeptic | **gemini** | **只找反例**，不给方案、不下结论 |
+| skeptic | **gemini** | **只找反例**，不给方案、不下结论；可以填几个模型 |
 | tester | deepseek | 测试用例与通过标准 |
 | host | deepseek | 判断收敛、提炼未解决分歧 |
 | judge | claude | 分歧裁决、反例判定、最终方案 |
 | splitter | claude | 把方案拆成任务（`split`） |
 | coder | deepseek | 写代码（`execute`），只能是 dsh、codex 或 claude 命令行 |
-| reviewer | claude | 验收代码（`execute`），必须和 coder 不同厂家 |
+| reviewer | claude | 验收代码（`execute`），必须和 coder 不同厂家；可以填几个模型 |
 
 设计要点：**提案方（claude/deepseek）与审查方（gemini）来自不同模型族**，避免自我认同；Gemini 只做窄任务，不做裁决。
 
-上表是所有模型都可用时的默认值。`setup` 会按你电脑上实际能用的模型重新分配，写进 `.env`，也可以手工改：
+上表是没运行过 `setup` 时的默认值。`setup` 会按你电脑上实际能用的模型重新分配，写进 `.env`：有两家以上时，两家各提方案、**互相挑错**；验收用写代码以外的模型，最多两家。
+
+**谁做什么都可以换**，只要是这台电脑能用的模型。临时换：界面里点开**谁来做什么**，或加 `--role`。长期换：改 `.env`：
 
 ```
 ROLE_ARCHITECT=sonnet     # 改用 agy 的 Claude
 ROLE_JUDGE=opus           # 让裁决更强
-ROLE_SKEPTIC=gpt          # 改用 agy 的 GPT
+ROLE_SKEPTIC=codex,deepseek   # 两家同时挑错，反例合成一份，注明是谁提的
+ROLE_REVIEWER=codex,claude    # 两家同时验收，谁提出的硬伤都要改
 ```
 
 ## 快速开始
@@ -71,7 +74,7 @@ bash skills/install.sh
 之后在任意目录里：
 
 ```powershell
-$aid = "$HOME\.agents\skills\aidiscuss\scripts\aidiscuss.cmd"   # macOS / Linux 用同目录的 aidiscuss.sh
+$aid = "$HOME\.agents\skills\aidiscuss\scripts\aidiscuss.cmd"
 
 & $aid discuss --repo . --file 需求.md        # 1. 讨论，最后会打印会话目录
 & $aid split   --session <会话目录> --check "npm test" --setup "npm ci"   # 2. 拆任务
@@ -91,6 +94,33 @@ $aid = "$HOME\.agents\skills\aidiscuss\scripts\aidiscuss.cmd"   # macOS / Linux 
 | 只有一家模型 | 可以讨论；执行时加 `--allow-same-family`，验收的可靠性会打折扣 |
 
 账号和密钥只存在各 CLI 自己的登录状态和本机 `.env` 里，`.env` 不会进 git。把仓库发给别人时不要带上 `.env` 和 `sessions/`。
+
+macOS / Linux 先设一个简称，后面的命令把 `& $aid` 换成 `aid`：
+
+```bash
+alias aid="$HOME/.agents/skills/aidiscuss/scripts/aidiscuss.sh"
+aid discuss --repo . --file 需求.md
+```
+
+## 支持的系统
+
+目标是 Windows、macOS、Linux 都完整支持。代码是同一份，现在验证到这一步：
+
+| | Windows | macOS | Linux |
+| --- | --- | --- | --- |
+| 安装脚本 | ✅ 实测 | 已写，待实测 | 已写，待实测 |
+| 讨论、写代码、验收 | ✅ 真实模型跑通 | 待实测 | 待实测 |
+| 图形界面、多台电脑协作 | ✅ 一台电脑上模拟两台 | 待实测 | 待实测 |
+| Codex 自带生图、ComfyUI | ✅ 实测 | 待实测 | 待实测 |
+
+后续计划：
+
+1. 让 `.github/workflows/test.yml` 在三个系统上都通过。它用安装脚本装一遍，再跑四套测试，不调用模型。
+2. 在 macOS、Linux 真机上登录 `codex`、`claude`、`dsh`，各跑一次完整的讨论和执行。
+3. 在 macOS、Linux 上确认讨论时只读、共享时读不到本机文件。各家命令行在不同系统上的沙箱不一样，不能照搬 Windows 的结论。
+4. 用两台真实电脑联机，包括不同系统之间互连。
+5. 没有桌面的 Linux 服务器：图形界面要能方便地从另一台电脑打开。现在只能用 SSH 转发端口。
+6. 在 macOS、Linux 上接 ComfyUI 和本地音乐模型。
 
 ## 图形界面
 
@@ -189,7 +219,8 @@ Claude、ChatGPT（Codex）、DeepSeek 等服务的条款都不许把个人账�
 
 **图片和音频**：把 `generators.example.json` 复制成 `generators.json` 再改。支持 ComfyUI，以及任何能用命令行调用的本地模型。
 
-- ComfyUI：从它的界面导出 API 格式的工作流，把要替换的值改成 `{prompt}`、`{width}`、`{height}`、`{seed}`、`{seconds}`。
+- ComfyUI：先启动它。SDXL 类模型可以直接用自带的 `workflows/sdxl.json`，把 `ckpt_name` 改成你的模型文件名。其他模型从 ComfyUI 界面导出 API 格式的工作流，把要替换的值改成 `{prompt}`、`{width}`、`{height}`、`{seed}`、`{seconds}`。
+- `native` 是模型擅长的边长，SDXL 填 1024：先按这个大小画，再缩放到要求的尺寸。SDXL 不懂中文，素材描述要写英文。
 - 命令行：用 `{prompt_file}` 读描述，把结果写到 `{out}`。
 
 ## 制作素材
@@ -493,6 +524,8 @@ AGENTS.md          项目级 agent 约定（PowerShell 5.1、UTF-8 BOM 等）
 .\.venv\Scripts\python.exe evals\team_test.py
 ```
 
+推送后，GitHub 会在 Windows、macOS、Linux 上各跑一遍。
+
 mock 掉模型调用，验证编排、引用校验、去重、渲染、落盘全链路，不消耗额度。
 
 ## 性能参考
@@ -504,9 +537,11 @@ mock 掉模型调用，验证编排、引用校验、去重、渲染、落盘全
 
 - `discuss` 只出方案；全部由本机写代码时逐个任务进行，有联机成员时才并行；不支持不是 git 的仓库
 - 模型验收不能代替你自己看 diff，尤其是没有测试覆盖的部分
-- `claude` 和 `agy` 按各自的文档接入，2026-12-28 因本机账号状态没有实际跑通验证；`install.sh` 也还没在 macOS / Linux 上实测
+- `claude` 和 `agy` 按各自的文档接入，2026-12-28 因本机账号状态没有实际跑通验证
+- macOS / Linux 还没有实测，见[支持的系统](#支持的系统)
 - 联机只在一台电脑上用两个独立进程实测过，还没有用两台电脑或跨公网测过；`claude` 的共享因账号问题没有实测
-- ComfyUI 和命令行生成器只用假程序测过，没有接真实的本地生图、音乐模型
+- ComfyUI 用一个 SDXL 系模型实际出过图（6 GB 显存，一张约 4 分钟，含加载模型）；命令行生成器和音乐模型只用假程序测过
+- 几家同时验收只用假模型测过
 - 集群不保留文件的可执行权限变化
 - 一次小需求的试跑里，讨论加执行用了 18 次模型调用，单个 agent 只要 1 次。小改动直接让一个 agent 做更划算
 - 上下文按字符预算截断，超大仓库可能漏掉相关文件（调 `AIDISCUSS_CONTEXT_BUDGET`）

@@ -144,7 +144,7 @@ async def main() -> None:
         ("plan.md 含最大弱点", "签名变长" in plan),
         ("transcript = 4 角色 x 3 轮", len(transcript) == 12),
         ("context.md 非空", len(context) > 500),
-        ("context 含 scout 选中的文件", "app/render.py" in context),
+        ("context 含 scout 选中的文件", "app/cli.py" in context and "app/orchestrator.py" in context),
         ("编造的引用被剔除", "does_not_exist" not in plan),
         ("真实引用被保留", "app/cli.py:1" in plan),
         ("judgment.json 已落盘", (session_dir / "judgment.json").is_file()),
