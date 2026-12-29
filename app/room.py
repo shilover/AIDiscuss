@@ -19,6 +19,7 @@ import secrets
 import socket
 import socketserver
 import ssl
+import subprocess
 import tempfile
 import threading
 import time
@@ -95,14 +96,43 @@ def _unb64(text: str) -> bytes:
     return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
 
 
+# 容器和虚拟机的内部网卡，别的电脑连不到
+_INTERNAL = re.compile(r"(docker|br-|veth|virbr|vmnet|vboxnet|bridge)")
+
+
+def _parse_interfaces(text: str) -> set[str]:
+    """从 `ip -o addr` 或 `ifconfig` 的输出里取地址。"""
+    found: set[str] = set()
+    name = ""
+    for line in text.splitlines():
+        header = re.match(r"(?:\d+:\s+)?([\w.\-]+?)(?:@\S+)?(?::\s|\s+inet)", line)
+        if header:
+            name = header.group(1)
+        if not _INTERNAL.match(name):
+            found.update(re.findall(r"\binet6? (?:addr:)?([0-9a-fA-F.:]+)", line))
+    return found
+
+
+def _interface_addresses() -> set[str]:
+    if os.name == "nt":  # Windows 上查主机名就能拿到所有网卡的地址
+        try:
+            return {item[4][0].split("%")[0]
+                    for item in socket.getaddrinfo(socket.gethostname(), None)}
+        except OSError:
+            return set()
+    # macOS 查自己的主机名可能要等半分钟，Linux 往往只得到 127.0.1.1，所以直接看网卡
+    for command in (["ip", "-o", "addr"], ["ifconfig"]):
+        try:
+            done = subprocess.run(command, capture_output=True, timeout=5, check=True)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        return _parse_interfaces(done.stdout.decode("utf-8", "replace"))
+    return set()
+
+
 def local_addresses() -> list[str]:
     """这台电脑可能被别人连到的地址：公网和虚拟局域网在前，普通局域网在后。"""
-    found: set[str] = set()
-    try:
-        for item in socket.getaddrinfo(socket.gethostname(), None):
-            found.add(item[4][0].split("%")[0])
-    except OSError:
-        pass
+    found = _interface_addresses()
     for family, target in ((socket.AF_INET, "192.0.2.1"), (socket.AF_INET6, "2001:db8::1")):
         try:  # 不会真的发包，只是让系统选出口网卡
             with socket.socket(family, socket.SOCK_DGRAM) as probe:
@@ -112,7 +142,10 @@ def local_addresses() -> list[str]:
             continue
     ranked: list[tuple[int, str]] = []
     for text in found:
-        ip = ipaddress.ip_address(text)
+        try:
+            ip = ipaddress.ip_address(text)
+        except ValueError:
+            continue
         if ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast:
             continue
         shared = ip.version == 4 and ip in ipaddress.ip_network("100.64.0.0/10")

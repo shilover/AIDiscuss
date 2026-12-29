@@ -36,7 +36,9 @@ if [ -z "$ROOT" ]; then
   exit 1
 fi
 
-if [ "${1:-}" = "start" ] && command -v powershell >/dev/null 2>&1; then
+# macOS / Linux 也可能装了 PowerShell，所以看系统，不看有没有这个命令
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) on_windows=1 ;; *) on_windows="" ;; esac
+if [ "${1:-}" = "start" ] && [ -n "$on_windows" ] && command -v powershell >/dev/null 2>&1; then
   PS1="$(to_host_path "$SCRIPT_DIR/aidiscuss.ps1")"
   if command -v pwsh >/dev/null 2>&1; then
     exec pwsh -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$PS1" 2>/dev/null || echo "$PS1")" "$@"

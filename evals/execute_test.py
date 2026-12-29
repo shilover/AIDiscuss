@@ -724,7 +724,7 @@ def main() -> None:
     only = sys.argv[1:]
     if only:
         tests = [(n, f) for n, f in tests if any(word in n for word in only)]
-    top = Path(tempfile.mkdtemp(prefix="aidiscuss_test_"))
+    top = Path(tempfile.mkdtemp(prefix="aidiscuss_test_")).resolve()
     os.environ["AIDISCUSS_RUNTIME"] = str(top / "runtime")
 
     def run(item):  # noqa: ANN001, ANN202

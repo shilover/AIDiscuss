@@ -12,11 +12,12 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        python: ["3.11", "3.13"]
+        python: ["3.11", "3.15"]  # 支持的最旧版本和最新版本
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     env:
       PYTHONUTF8: "1"
+      PY_PYTHON3: ${{ matrix.python }}  # Windows 的 py -3 默认选最新的，这里指定
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -38,6 +39,8 @@ jobs:
           & "$HOME\.agents\skills\aidiscuss\scripts\aidiscuss.cmd" models
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           "PY=$PWD\.venv\Scripts\python.exe" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+      - run: '"$PY" --version'
+        shell: bash
       # 四套各跑各的，一套失败也看得到其他几套的结果
       - run: '"$PY" evals/smoke_test.py'
         shell: bash

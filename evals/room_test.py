@@ -533,6 +533,41 @@ def test_repeated_ask_and_result(base: Path) -> None:
     raises(RoomError, lambda: room.wait_for(b, "1" * 16, 0), "不存在")
 
 
+def test_unexpected_error_is_reported(base: Path) -> None:
+    """对方程序里出了没料到的错也要有回话，不能让发起的人一直等。"""
+    async def broken(*_, **__):  # noqa: ANN002, ANN003, ANN202
+        raise RuntimeError("没料到的错")
+
+    with party("乙") as p:
+        p.share("乙")
+        p["乙"].run = broken
+        box = p.background("甲", "乙")
+        p["乙"].decide(p.pending("乙").id, "once")
+        reply = wait(lambda: box if box.get("state") else None)
+        assert reply["state"] == "error" and "没能完成" in reply["text"], reply
+        assert "没料到" not in reply["text"], "原始报错不发给对方"
+
+
+def test_interface_addresses(base: Path) -> None:
+    linux = """1: lo    inet 127.0.0.1/8 scope host lo
+2: eth0    inet 192.168.1.20/24 brd 192.168.1.255 scope global eth0
+2: eth0    inet6 2001:db8::5/64 scope global
+3: docker0    inet 172.17.0.1/16 scope global docker0
+4: tailscale0    inet 100.101.102.103/32 scope global tailscale0
+5: veth12ab@if4    inet 10.9.9.9/24 scope global veth12ab"""
+    assert room_mod._parse_interfaces(linux) == {"127.0.0.1", "192.168.1.20", "2001:db8::5", "100.101.102.103"}
+    mac = """lo0: flags=8049<UP> mtu 16384
+\tinet 127.0.0.1 netmask 0xff000000
+en0: flags=8863<UP> mtu 1500
+\tinet6 fe80::1c%en0 prefixlen 64 secured scopeid 0xb
+\tinet 192.168.1.30 netmask 0xffffff00 broadcast 192.168.1.255
+bridge100: flags=8a63<UP> mtu 1500
+\tinet 192.168.64.1 netmask 0xffffff00
+utun3: flags=8051<UP> mtu 1280
+\tinet 100.64.1.2 --> 100.64.1.2 netmask 0xffffffff"""
+    assert room_mod._parse_interfaces(mac) == {"127.0.0.1", "fe80::1c", "192.168.1.30", "100.64.1.2"}
+
+
 def test_offline_and_timeouts(base: Path) -> None:
     room, a, b, now = _room()
     now[0] += 13
@@ -708,7 +743,7 @@ def main(found: dict | None = None) -> None:
     tests = [(n, f) for n, f in found.items() if n.startswith("test_") and callable(f)]
     if sys.argv[1:]:
         tests = [(n, f) for n, f in tests if any(word in n for word in sys.argv[1:])]
-    top = Path(tempfile.mkdtemp(prefix="aidiscuss_test_"))
+    top = Path(tempfile.mkdtemp(prefix="aidiscuss_test_")).resolve()  # 有的系统临时目录有两种写法
     os.environ["AIDISCUSS_RUNTIME"] = str(top / "runtime")
     (top / "runtime").mkdir()
 

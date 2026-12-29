@@ -551,7 +551,7 @@ class Node:
                 target=self._watch, args=(client, item, finished), daemon=True).start()
             try:
                 text = asyncio.run(self._work(client, item, shared))
-            except (LLMError, OSError, ValueError, RoomError, asyncio.CancelledError) as exc:
+            except (Exception, asyncio.CancelledError) as exc:  # 不管出什么错都要回话，否则对方会一直等
                 if item.state == "running":
                     item.state = "failed"
                     item.detail = " ".join(str(exc).split())[:300]
