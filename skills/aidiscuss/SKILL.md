@@ -1,7 +1,7 @@
 ---
 name: aidiscuss
-description: 多模型代码方案讨论器。针对某个代码仓库的一次功能改动，组织多个 AI 角色（scout/architect/implementer/skeptic/tester/host/judge）基于仓库真实代码独立出立场、交叉质询，产出可评审可执行的落地方案（plan.md + 单文件 plan.html）；也能接着做到写完代码：由一个模型写、另一家模型验收，动手前要用户确认，或由用户预先打开自动确认。当用户要求出方案 / 方案讨论 / 多模型评审 / 多个模型一起讨论 / 动手前先评估风险时使用。支持 claude、codex、dsh、agy 四个本机 CLI 通道，不消耗 API Key。
-whenToUse: 用户要求对一个代码改动做方案设计、技术评审、风险挑刺，或希望在动手写代码前拿到经过反例检验的实施计划时。
+description: Several AI models discuss a code change before anyone writes it. Roles (scout, architect, implementer, skeptic, tester, host, judge) read the real repository, take independent positions, challenge each other and produce a reviewable plan (plan.md and a single-file plan.html). Can also carry on to finished code, where one model writes it and another vendor's model reviews it, after the user approves the task list or has turned on auto-approval. Use when the user asks for an implementation plan, a multi-model discussion or review, a risk check before coding, or to take a change from requirement to finished code with several models. Works through the local claude, codex, dsh and agy CLIs, so no API key is needed.
+whenToUse: The user wants a design, technical review or risk check for a code change, a plan tested against counterexamples before coding, or several models to discuss, write and review the change.
 ---
 
 # AIDiscuss  多模型代码方案讨论器
