@@ -117,26 +117,26 @@ aid discuss --repo . --file requirement.md
 
 ## Supported systems
 
-The goal is full support for Windows, macOS and Linux from one code base. Verified so far:
+The goal is full support for Windows, macOS and Linux from one code base. Every push installs with the
+scripts and runs the four suites on all three (Python 3.11 and 3.15). Those tests use fake models, so real
+models are verified separately:
 
 | | Windows | macOS | Linux |
 | --- | --- | --- | --- |
-| Installer | ✅ tested | written, untested | written, untested |
-| Discuss, code, review | ✅ with real models | untested | untested |
-| GUI, several computers | ✅ two instances on one machine | untested | untested |
+| Installer, automated tests | ✅ passing | ✅ passing | ✅ passing |
+| Discuss, code, review with real models | ✅ works | untested | untested |
+| Several computers | ✅ two instances on one machine, real models | fake models only | fake models only |
 | Codex images, ComfyUI | ✅ tested | untested | untested |
 
 Planned:
 
-1. Get `.github/workflows/test.yml` passing on all three. It installs with the scripts, then runs the four
-   suites; no model is called.
-2. Log in to `codex`, `claude` and `dsh` on real macOS and Linux machines and run one full discussion and
+1. Log in to `codex`, `claude` and `dsh` on real macOS and Linux machines and run one full discussion and
    execution on each.
-3. Confirm on macOS and Linux that discussions are read-only and shared models cannot read local files. Each
+2. Confirm on macOS and Linux that discussions are read-only and shared models cannot read local files. Each
    CLI sandboxes differently per system, so the Windows results do not carry over.
-4. Connect two real computers, including across different systems.
-5. Headless Linux servers: an easy way to open the GUI from another computer. For now, forward the port over SSH.
-6. ComfyUI and local music models on macOS and Linux.
+3. Connect two real computers, including across different systems.
+4. Headless Linux servers: an easy way to open the GUI from another computer. For now, forward the port over SSH.
+5. ComfyUI and local music models on macOS and Linux.
 
 ## GUI
 
@@ -542,7 +542,7 @@ takes about **40-60 minutes**.
 - Model review does not replace reading the diff yourself, especially where tests are missing
 - `claude` and `agy` are wired up from their documentation; on 2026-12-28 account status on the
   development machine prevented verifying them end to end
-- macOS / Linux are untested; see [Supported systems](#supported-systems)
+- macOS / Linux have only passed automated tests, not runs with real models; see [Supported systems](#supported-systems)
 - Rooms have only been tested with two separate processes on one computer, not across two machines or
   the internet; sharing `claude` is untested because of the account issue above
 - ComfyUI has produced a real image with one SDXL-type model (6 GB VRAM, about 4 minutes including
