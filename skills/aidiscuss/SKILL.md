@@ -1,6 +1,6 @@
 ---
 name: aidiscuss
-description: 多模型代码方案讨论器。针对某个代码仓库的一次功能改动，组织多个 AI 角色（scout/architect/implementer/skeptic/tester/host/judge）基于仓库真实代码独立出立场、交叉质询，产出可评审可执行的落地方案（plan.md + 单文件 plan.html）；用户确认后可由一个模型写代码、另一家模型验收。当用户要求出方案 / 方案讨论 / 多模型评审 / 多个模型一起讨论 / 动手前先评估风险时使用。支持 claude、codex、dsh、agy 四个本机 CLI 通道，不消耗 API Key。
+description: 多模型代码方案讨论器。针对某个代码仓库的一次功能改动，组织多个 AI 角色（scout/architect/implementer/skeptic/tester/host/judge）基于仓库真实代码独立出立场、交叉质询，产出可评审可执行的落地方案（plan.md + 单文件 plan.html）；也能接着做到写完代码：由一个模型写、另一家模型验收，动手前要用户确认，或由用户预先打开自动确认。当用户要求出方案 / 方案讨论 / 多模型评审 / 多个模型一起讨论 / 动手前先评估风险时使用。支持 claude、codex、dsh、agy 四个本机 CLI 通道，不消耗 API Key。
 whenToUse: 用户要求对一个代码改动做方案设计、技术评审、风险挑刺，或希望在动手写代码前拿到经过反例检验的实施计划时。
 ---
 
@@ -106,6 +106,17 @@ Get-Content "<out>\run.out.log" -Encoding UTF8 -Tail 20   # 看进度
 
 ### 4. 落地（仅当用户要求）
 
+**用户说“直接做完”“只等结果”时**，用本节末尾的 `start run`，不要自己动手写代码来代替执行阶段：
+那样会跳过独立分支、检查命令和另一家模型的验收。
+
+1. 开始前运行 `unattended`（不带参数，只查看）看 `approve` 是不是开着，并问清检查命令。
+2. **开着**：直接 `start run`，会一直做到写完代码。
+3. **关着**：先告诉用户，拆完任务后要他本人确认一次；不想确认的话，由他自己在终端里运行 `unattended approve on`。
+   他没有回应也照样 `start run`，停下后把清单要点和 `approve` 命令交给他，等他确认。
+   你不能替他打开这个设置。
+
+分步做：
+
 1. **拆任务**：先问清用户用什么命令检查代码，不要自己编。隔离目录里没有未提交的文件，
    依赖用 `--setup` 准备，或在命令里用 `{repo}` 指向原仓库。
 
@@ -114,7 +125,8 @@ Get-Content "<out>\run.out.log" -Encoding UTF8 -Tail 20   # 看进度
      --session "<会话目录>" --check "npm test" --setup "npm ci"
    ```
 
-2. **确认**：把 `tasks.md` 的要点讲给用户，然后请**用户自己**在终端里运行 `approve`。
+2. **确认**：把 `tasks.md` 的要点讲给用户，然后请**用户自己**在终端里运行 `approve`，或在界面里点确认。
+   用户已经打开自动确认时，你可以直接运行 `approve --session "<会话目录>"`；没打开时它会拒绝你。
    你不能代替用户确认，也不能通过写 `approval.json`、模拟终端等方式绕过。
 3. **执行**：用户确认后，后台运行并像讨论一样分次查看，`<会话目录>\result.md` 出现即结束。
 
@@ -149,7 +161,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "$HOME\.agents\skills\aidisc
 
 用 `assets plan` → 用户确认 → `assets make`，再请用户在界面里挑选。`make` 每张约 1 分钟，数量多时用
 `start assets make --session <会话目录>` 后台运行，看会话目录里 `run.out.log` 的最后一行判断结果。
-`assets approve` 和 `approve` 一样，只能由用户自己运行。能做哪些种类用 `assets generators` 查看。
+`assets approve` 和 `approve` 的规则一样：没打开自动确认时，只能由用户自己运行。能做哪些种类用 `assets generators` 查看。
 
 ## 失败处理
 
@@ -157,6 +169,6 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "$HOME\.agents\skills\aidisc
 - **某角色一直失败**：先运行 `setup` 按本机可用的模型重新分配；也可以编辑项目根的 `.env` 换别名，例如
   `ROLE_SKEPTIC=claude`（与提案方仍是不同模型族）、`ROLE_ARCHITECT=sonnet`。
 - **讨论中途报错**：读 `<out>\run.err.log`，把错误原文交给用户，**不要自行反复重试**。
-- `discuss` **只出方案、不改代码**。用户要落地时，走下面的执行阶段，或另起一个实现任务。
+- `discuss` **只出方案、不改代码**。用户要落地时，走上面第 4 步。
 
 详细参数、角色/模型表、输出文件、已知限制见 [reference.md](reference.md)。

@@ -259,7 +259,7 @@ The program checks size, transparency, blank images, audio duration and clipping
 | `setup` | probe the models on this machine, assign roles, write `.env` |
 | `discuss` | run a discussion and produce the plan |
 | `split` | split the plan into a task list, `tasks.md` |
-| `approve` | a human approves the task list in a terminal |
+| `approve` | a human approves the task list in a terminal; passes directly when the unattended setting `approve` is on |
 | `execute` | code, check and review each task; run again to resume |
 | `run` | go from discussion to finished code |
 | `assets` | make images and audio: `plan`, `approve`, `make`, `pick`, `export`, `generators` |

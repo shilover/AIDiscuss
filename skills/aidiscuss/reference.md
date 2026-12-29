@@ -21,7 +21,7 @@
 | `models` | 查看角色  模型  传输的分配 |
 | `setup` | 实测本机可用的模型，分配角色并写入 `.env`（`--dry-run` 只看） |
 | `split` | 拆任务：`--session`、`--check`（可重复）、`--setup`（可重复）、`--no-check`、`--team`、`--remote`、`--role` |
-| `approve` | **由用户本人**在终端里确认：`--session` |
+| `approve` | **由用户本人**在终端里确认：`--session`。用户打开了自动确认时，直接通过 |
 | `execute` | 写代码并验收：`--session`、`--allow-same-family`、`--role`；重复运行即续跑 |
 | `start execute` | 后台运行 `execute`，必须给 `--session` |
 | `run` | 讨论、拆任务、写代码连着做。没打开自动确认时，拆完任务就以退出码 4 结束，等用户确认 |
@@ -69,7 +69,7 @@
 | 命令 | 说明 |
 | --- | --- |
 | `assets plan` | 列清单：`--requirement` / `--file`，或用 `--session` 根据讨论结论来列；`--repo`、`--out` |
-| `assets approve` | **由用户本人**在终端里确认：`--session` |
+| `assets approve` | 同 `approve`，确认的是素材清单：`--session` |
 | `assets make` | 生成还缺的：`--session`、`--use <生成器>`；`--only <编号> --note <意见>` 重做一条 |
 | `assets pick` | 选中文件：`--session`、`--item`、`--file`；都不填则每条选第一个 |
 | `assets export` | 把选中的复制进项目：`--session`、`--overwrite` |

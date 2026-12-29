@@ -243,7 +243,7 @@ Codex 能用时自带生图，不用另外配置。
 | `setup` | 实测这台电脑能用的模型，分配角色并写入 `.env` |
 | `discuss` | 执行讨论，产出方案 |
 | `split` | 把方案拆成任务清单 `tasks.md` |
-| `approve` | 由人在终端里确认任务清单 |
+| `approve` | 由人在终端里确认任务清单；打开了无人值守的 `approve` 时直接通过 |
 | `execute` | 按清单写代码、检查、验收；中断后再运行会接着做 |
 | `run` | 从讨论一直做到写完代码 |
 | `assets` | 制作图片和音频：`plan`、`approve`、`make`、`pick`、`export`、`generators` |

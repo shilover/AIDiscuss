@@ -295,12 +295,16 @@ def split(
 def approve(
     session: Path = typer.Option(..., "--session", "-s", help="会话目录"),
 ) -> None:
-    """由人确认任务清单。只接受在终端里亲自输入。"""
+    """由人确认任务清单。只接受在终端里亲自输入，或预先设好的自动确认。"""
+    from . import settings
+
     models = _boot()
     session = _session_dir(session)
-    if not _at_terminal():
+    auto = settings.enabled("approve")
+    if not auto and not _at_terminal():
         console.print("[red]approve 必须由人在终端窗口里运行，不能由脚本或 AI 代为确认。[/red]")
         console.print("Windows 上请用 PowerShell 或 cmd 窗口，不要用 Git Bash。")
+        console.print("不想每次确认的话，由你自己在终端里运行 unattended approve on。")
         raise typer.Exit(code=2)
 
     from .execute import TASKS_FILE, TASKS_MD, _read_json, approve_session, call_range
@@ -327,13 +331,16 @@ def approve(
     from .execute import ExecuteError, GitError
 
     try:
-        done = approve_session(session, ask=ask)
+        done = approve_session(session, ask=None if auto else ask)
     except (ExecuteError, GitError) as exc:
         console.print(str(exc), style="red", markup=False)
         raise typer.Exit(code=2) from exc
     except EOFError:
         done = False
-    console.print("[green]已确认[/green]" if done else "[yellow]没有确认，未做任何改动[/yellow]")
+    if done and auto:
+        console.print("[green]已按你的无人值守设置自动确认[/green]")
+    else:
+        console.print("[green]已确认[/green]" if done else "[yellow]没有确认，未做任何改动[/yellow]")
     if not done:
         raise typer.Exit(code=1)
 

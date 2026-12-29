@@ -20,6 +20,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import execute_test as ex_test  # noqa: E402
 from execute_test import CHECK, GOOD_ADD, GOOD_MUL, TASK1, TASK2, Case, passing  # noqa: E402
 from room_test import main as run_tests  # noqa: E402
 from room_test import Party, raises, wait  # noqa: E402
@@ -767,6 +768,26 @@ def test_auto_approve_needs_setting(base: Path) -> None:
     case = Case(base, "auto", [TASK1])
     case.split()
     raises(ex.ExecuteError, lambda: ex.approve_session(case.session, ask=None), "没有打开")
+
+
+def test_approve_command_follows_setting(base: Path) -> None:
+    """没有终端时，approve 只有在用户打开了自动确认后才能用。"""
+    case, home = Case(base, "cli", [TASK1]), base / "home"
+    case.split()
+
+    def approve() -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, "-m", "app.cli", "approve", "--session", str(case.session)], cwd=ex_test.ROOT,
+            env={**os.environ, "AIDISCUSS_RUNTIME": str(home), "NO_COLOR": "1"}, encoding="utf-8",
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+
+    done = approve()
+    assert done.returncode == 2 and not (case.session / ex.APPROVAL_FILE).exists(), done.stdout
+    settings.save({"approve": True}, home)
+    done = approve()
+    assert done.returncode == 0 and "自动确认" in done.stdout, done.stdout
+    saved = json.loads((case.session / ex.APPROVAL_FILE).read_text("utf-8"))
+    assert saved["by"] == "无人值守设置"
 
 
 if __name__ == "__main__":
