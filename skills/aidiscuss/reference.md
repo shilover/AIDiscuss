@@ -47,7 +47,7 @@
 | `--history-budget` | 40000 | 交叉质询历史字符预算，0 表示不限制 |
 | `--with-minutes` | 关 | 把完整讨论纪要也写进方案 |
 | `--plan-scope` | `latest` | `latest` 只取每个角色的最终立场，`all` 取所有轮次 |
-| `--role` | | 这一次换用别的模型，如 `skeptic=李四/codex`，可重复 |
+| `--role` | | 这一次换用别的模型，如 `judge=codex`、`skeptic=codex,deepseek` 或 `skeptic=李四/codex`，可重复。各命令能换哪些角色见 [SKILL.md](SKILL.md) 的“换人” |
 
 `run` 的参数：`--repo`、`--requirement` / `--file`、`--rounds`（默认 2）、`--out`，
 以及和 `split` / `execute` 相同的 `--check`、`--setup`、`--no-check`、`--team`、`--remote`、`--role`、`--allow-same-family`。

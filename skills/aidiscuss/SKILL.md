@@ -79,6 +79,21 @@ Git Bash / WSL 下换成 `sh` 版脚本即可（`start` 会自动转交给 Power
 ... aidiscuss.ps1 discuss --repo <仓库> --file <需求.md> --rounds 1 --out <目录>
 ```
 
+**换人**：用户说“让 codex 写代码”“让 deepseek 挑错”这类话时，加 `--role 角色=模型`，每个角色写一次，只影响这一次运行。
+先用 `models` 看现在的分配和模型别名，本机模型和联机成员的模型都能用。
+
+| 命令 | 能换的角色 |
+| --- | --- |
+| `discuss` / `start` | `scout`、`architect`、`implementer`、`skeptic`、`tester`、`host`、`judge` |
+| `split` | `splitter`（拆任务），只能用本机模型 |
+| `execute` / `start execute` | `coder`（写代码）、`reviewer`（验收） |
+| `run` / `start run` | 以上全部 |
+
+- `coder` 和 `reviewer` 要用不同厂家的模型，否则不会执行。换其中一个时看看要不要一起换，例如
+  `--role coder=codex --role reviewer=deepseek`。只有用户明确同意，才加 `--allow-same-family`。
+- 只有 `skeptic` 和 `reviewer` 能填几个模型，用逗号分开，例如 `--role skeptic=codex,deepseek`。
+- 用户要求长期换时，改项目根 `.env` 里的 `ROLE_*`；重跑 `setup` 会重新分配。
+
 ### 3. 等待与汇报
 
 启动后先向用户报告：输出目录、预计耗时、可以先去忙别的。
