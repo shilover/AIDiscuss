@@ -6,6 +6,7 @@ r"""联机测试：真实的本机 HTTPS 房间 + 假模型，不消耗额度。
 from __future__ import annotations
 
 import asyncio
+import faulthandler
 import http.client
 import json
 import os
@@ -723,9 +724,10 @@ def main(found: dict | None = None) -> None:
             return name, traceback.format_exc(limit=-4), time.time() - started
 
     failed = 0
+    faulthandler.dump_traceback_later(240, exit=True)  # 卡住时打印每个线程停在哪，再退出
     with ThreadPoolExecutor(max_workers=min(6, os.cpu_count() or 2)) as pool:
         for name, error, seconds in pool.map(run, tests):
-            print(f"[{'FAIL' if error else 'PASS'}] {name}  {seconds:.1f}s")
+            print(f"[{'FAIL' if error else 'PASS'}] {name}  {seconds:.1f}s", flush=True)
             if error:
                 failed += 1
                 print(error)
