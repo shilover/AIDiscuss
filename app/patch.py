@@ -63,9 +63,9 @@ def risky_path(path: str, hooks_dir: str = "") -> str:
     if any(p in ("", ".", "..") or p != p.rstrip(". ") or _DEVICE.match(p) for p in parts):
         return "路径不合法"
     if _RISKY.search(path):
-        return "会被自动执行的配置，不能由别人修改"
+        return "会被自动执行的配置，不能由其他电脑修改"
     if hooks_dir and (path + "/").lower().startswith(hooks_dir.lower().rstrip("/") + "/"):
-        return "这是 git 钩子目录，不能由别人修改"
+        return "这是 git 钩子目录，不能由其他电脑修改"
     return ""
 
 

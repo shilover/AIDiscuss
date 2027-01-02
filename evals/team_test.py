@@ -197,7 +197,7 @@ def test_approved_in_gui(base: Path) -> None:
 
 def test_unknown_assignee_rejected(base: Path) -> None:
     case = Case(base, "unknown", [{**TASK1, "assignee": "没有的人/codex"}])
-    raises(ex.ExecuteError, case.split, "不存在的成员")
+    raises(ex.ExecuteError, case.split, "不存在的电脑")
 
 
 def test_offline_member(base: Path) -> None:

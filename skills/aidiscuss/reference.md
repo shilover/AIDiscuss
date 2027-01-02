@@ -47,7 +47,7 @@
 | `--history-budget` | 40000 | 交叉质询历史字符预算，0 表示不限制 |
 | `--with-minutes` | 关 | 把完整讨论纪要也写进方案 |
 | `--plan-scope` | `latest` | `latest` 只取每个角色的最终立场，`all` 取所有轮次 |
-| `--role` | | 这一次换用别的模型，如 `judge=codex`、`skeptic=codex,deepseek` 或 `skeptic=李四/codex`，可重复。各命令能换哪些角色见 [SKILL.md](SKILL.md) 的“换人” |
+| `--role` | | 这一次换用别的模型，如 `judge=codex`、`skeptic=codex,deepseek` 或 `skeptic=笔记本/codex`，可重复。各命令能换哪些角色见 [SKILL.md](SKILL.md) 的“换人” |
 
 `run` 的参数：`--repo`、`--requirement` / `--file`、`--rounds`（默认 2）、`--out`，
 以及和 `split` / `execute` 相同的 `--check`、`--setup`、`--no-check`、`--team`、`--remote`、`--role`、`--allow-same-family`。
@@ -58,11 +58,11 @@
 
 | 参数 | 说明 |
 | --- | --- |
-| `--role skeptic=李四/codex` | 某个角色改用联机成员的模型 |
-| `--team auto` 或 `--team 李四/codex` | 拆任务时可以分派给这些成员；`auto` 表示所有在线且能写代码的 |
+| `--role skeptic=笔记本/codex` | 某个角色改用其他电脑的模型 |
+| `--team auto` 或 `--team 笔记本/codex` | 拆任务时可以分派给这些电脑；`auto` 表示所有在线且能写代码的 |
 | `--remote origin` | 集群模式共用的 git 远端，会往上推送 `aidiscuss/` 开头的分支 |
 
-别人写的代码要用户看过才会在本机运行。后台任务没法当场询问，请用户到界面里看，或自己在终端里运行 `execute`。
+其他电脑写的代码要用户看过才会在本机运行。后台任务没法当场询问，请用户到界面里看，或自己在终端里运行 `execute`。
 
 ### 素材
 
@@ -173,7 +173,7 @@ ROLE_SKEPTIC=gpt          # 改用 agy 的 GPT
 ## 已知限制
 
 - `discuss` 只出方案；`execute` 只在独立分支里改代码。全部由本机做时一个任务接一个任务；
-  分给联机成员时，没有依赖、改的文件不重叠的任务会同时进行。
+  分给其他电脑时，没有依赖、改的文件不重叠的任务会同时进行。
 - 上下文按字符预算截断，超大仓库可能漏掉相关文件（见 `app/context.py` 的 `budget_chars`）。
 - `skeptic` 反例去重按文本归一化，语义相同但措辞不同的反例不会合并。
 - 走 CLI 时无法控制 `temperature`。

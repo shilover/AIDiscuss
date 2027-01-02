@@ -34,7 +34,7 @@ def set_title(title: str) -> None:
 
 
 def split_alias(alias: str) -> tuple[str, str] | None:
-    """「李四/codex」 -> (李四, codex)；本机模型返回 None。"""
+    """「笔记本/codex」 -> (笔记本, codex)；本机模型返回 None。"""
     member, sep, model = alias.rpartition("/")
     return (member, model) if sep and member and model else None
 
@@ -47,7 +47,7 @@ def connect() -> RoomClient:
 
 
 def list_team(client: RoomClient | None = None, *, include_self: bool = False) -> dict[str, dict]:
-    """在线成员共享的全部能力：{"李四/codex": {member, alias, family, kinds, ...}}。"""
+    """在线成员共享的全部能力：{"笔记本/codex": {member, alias, family, kinds, ...}}。"""
     client = client or connect()
     try:
         # 不经 sync，避免用空的列表覆盖 gui 上报的内容

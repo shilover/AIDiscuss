@@ -457,7 +457,7 @@ async def complete(
     """cwd / write 只对 CLI 有效：api 传输没有读写文件的能力。"""
     if spec.is_remote:
         if write:
-            raise LLMError("联机成员的模型不能写你的代码")
+            raise LLMError("其他电脑的模型不能直接写这台的仓库")
         from .remote import ask_remote  # 延迟导入：不联机时用不到
 
         return await ask_remote(spec, system, user)

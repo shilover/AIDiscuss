@@ -410,8 +410,8 @@ class Node:
                 return
             if item.account and not item.workspace and not self._own():
                 # 各家的个人账号都不许给别人用，工位则是本人用自己的账号干活
-                raise RoomError(f"{alias} 用的是你的账号，服务条款不许给别人用。"
-                                "房间里全是你自己的电脑时，先勾选确认；和别人协作请共享本地模型")
+                raise RoomError(f"{alias} 用的是你的账号，只能给你自己的电脑用。"
+                                "先勾选确认房间里全是你自己的电脑")
             if item.state != "off":
                 return
             item.state, item.error = "testing", ""
@@ -495,7 +495,7 @@ class Node:
             except ValueError:
                 pass
         if self.used >= self.limit and not rework:
-            self._report(client, item, "error", "对方设的次数用完了")
+            self._report(client, item, "error", "那台电脑设的次数用完了")
             return
         with self.lock:
             shared = self.shared.get(item.agent)
@@ -540,7 +540,7 @@ class Node:
             if not item.allowed:
                 if item.state == "waiting":
                     item.state = "refused"
-                self._report(client, item, "error", "对方拒绝了这个请求")
+                self._report(client, item, "error", "那台电脑拒绝了这个请求")
                 return
             if not self._report(client, item, "running"):
                 self._stop(item, "cancelled")
@@ -556,8 +556,8 @@ class Node:
                     item.state = "failed"
                     item.detail = " ".join(str(exc).split())[:300]
                 # 原始报错可能带本机路径，不发给对方
-                why = f"对方没能完成：{exc}" if isinstance(exc, PlainError) else \
-                    "对方没能完成，原因在对方的界面里"
+                why = f"那台电脑没能完成：{exc}" if isinstance(exc, PlainError) else \
+                    "那台电脑没能完成，原因在它的界面里"
                 self._report(client, item, "error", why)
             else:
                 if item.state == "running":
@@ -590,7 +590,7 @@ class Node:
                 path = await generate(shared.generator, Request.parse(item.user), folder,
                                       on_start=on_start, shared=True)
                 if not await asyncio.to_thread(client.upload, item.id, path):
-                    raise LLMError("对方不要了")
+                    raise LLMError("那台电脑不要了")
                 return json.dumps({"file": path.name})
             finally:
                 shutil.rmtree(folder, ignore_errors=True)

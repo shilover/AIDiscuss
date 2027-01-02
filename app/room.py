@@ -301,11 +301,11 @@ class Room:
 
     def kick(self, by: Member, member_id: str) -> None:
         if not by.host:
-            raise RoomError("只有房主可以移出成员")
+            raise RoomError("只有开房间的电脑可以移出其他电脑")
         with self.cond:
             member = self.members.get(member_id)
             if member is None or member.host:
-                raise RoomError("没有这个成员")
+                raise RoomError("没有这台电脑")
             self.banned.add(member.client)
         self.leave(member)
 
@@ -339,7 +339,7 @@ class Room:
             self._sweep()
             target = self.members.get(str(body.get("to")))
             if target is None or not self.online(target):
-                raise RoomError("对方不在线")
+                raise RoomError("那台电脑不在线")
             agent = str(body.get("agent"))
             kind = str(body.get("kind") or "ask")
             shared = next((a for a in target.agents if a["alias"] == agent), None)
@@ -479,15 +479,15 @@ class Room:
                 continue
             problem = ""
             if target is None or not self.online(target):
-                problem = "对方掉线了"
+                problem = "那台电脑掉线了"
             elif job.state in ("queued", "offered") and not any(
                 a["alias"] == job.agent for a in target.agents
             ):
-                problem = "对方停止共享这个模型了"
+                problem = "那台电脑停止共享这个模型了"
             elif job.state == "running" and age > RUN_TIMEOUT[job.kind]:
-                problem = "对方太久没有返回结果"
+                problem = "那台电脑太久没有返回结果"
             elif job.state in ("queued", "waiting") and now - job.created > PICKUP_TIMEOUT:
-                problem = "对方一直没有批准"
+                problem = "那台电脑一直没有批准"
             if problem:
                 job.text = problem
                 self._move(job, "error")
@@ -725,7 +725,7 @@ class RoomClient:
         """依次尝试邀请码里的地址；host 可以手动指定对方 IP。"""
         hosts = [host.strip().strip("[]")] if host.strip() else list(invite.hosts)
         if not hosts:
-            raise RoomError("邀请码里没有地址，请填写对方 IP")
+            raise RoomError("邀请码里没有地址，请填写开房间那台的 IP")
         problems: list[str] = []
 
         def attempt(address: str) -> RoomClient:
@@ -770,7 +770,7 @@ class RoomClient:
         der = connection.sock.getpeercert(binary_form=True) or b""
         if not hmac.compare_digest(hashlib.sha256(der).hexdigest(), self.fingerprint):
             connection.close()
-            raise RoomError("对方的证书和邀请码不一致，可能连到了别的程序，或者房主重开了房间")
+            raise RoomError("证书和邀请码不一致，可能连到了别的程序，或者房主重开了房间")
         return connection
 
     def call(self, path: str, body: dict[str, Any], timeout: float = 15.0) -> dict[str, Any]:
@@ -822,7 +822,7 @@ class RoomClient:
         while True:
             reply = self.call("/get", {"job": job, "name": name, "offset": len(data)}, 60)
             if reply["total"] > limit:
-                raise RoomError("对方传来的文件太大")
+                raise RoomError("传来的文件太大")
             part = base64.b64decode(reply["data"])
             data += part
             if len(data) >= reply["total"] or not part:
@@ -850,7 +850,7 @@ def _network_problem(exc: OSError) -> str:
     if isinstance(exc, (TimeoutError, socket.timeout)):
         return "没有回应"
     if isinstance(exc, ConnectionRefusedError):
-        return "对方没有开房间，或被防火墙拦下"
+        return "那台电脑没有开房间，或被防火墙拦下"
     return str(exc)[:80]
 
 

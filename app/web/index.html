@@ -70,25 +70,25 @@ summary { cursor: pointer; }
     <section id="requests" hidden><h2>等你同意</h2><div class="box" id="requestList"></div></section>
     <section>
       <h2>房间</h2>
-      <p class="warn">只和自己的电脑，或信任的项目伙伴联机。你发出的需求和代码，对方和房主都能看到。</p>
+      <p class="warn">只连你自己的电脑。需求和代码会发到接活的那台，并经过开房间的电脑。</p>
       <div class="box" id="outside">
-        <label for="name">你的名字</label><input id="name" maxlength="20" autocomplete="off">
+        <label for="name">这台电脑的名字</label><input id="name" maxlength="20" autocomplete="off">
         <div class="top">
           <strong>加入房间</strong>
           <label for="code">邀请码</label><input id="code" autocomplete="off" placeholder="AID-…">
-          <label for="address">对方 IP（可不填，邀请码里带了地址）</label><input id="address" autocomplete="off">
+          <label for="address">开房间那台的 IP（可不填，邀请码里带了地址）</label><input id="address" autocomplete="off">
           <div class="row top"><button class="main" id="join">加入</button></div>
         </div>
         <details class="top">
           <summary>自己开房间</summary>
           <label for="extra">你的公网 IP 或域名（不在同一局域网时填）</label><input id="extra" autocomplete="off">
           <label for="port">端口（TCP）</label><input id="port" class="short" inputmode="numeric" value="8765">
-          <p class="dim">不在同一局域网时，要在路由器上把这个 TCP 端口转发到这台电脑。只有房主需要这样做，几个人都一样。房主能看到经过房间的内容。</p>
+          <p class="dim">不在同一局域网时，要在路由器上把这个 TCP 端口转发到这台电脑。只有开房间的电脑需要这样做，连几台都一样。</p>
           <div class="row"><button class="main" id="host">开房间</button></div>
         </details>
       </div>
       <div class="box" id="inside" hidden>
-        <div id="inviteBox"><div class="row"><button class="main" id="copy">复制邀请码</button><span class="dim grow">只发给信任的人或项目伙伴。重开房间后要发新的。</span></div>
+        <div id="inviteBox"><div class="row"><button class="main" id="copy">复制邀请码</button><span class="dim grow">只粘贴到你自己的其他电脑。重开房间后要用新的。</span></div>
           <textarea id="inviteText" class="top" readonly hidden aria-label="邀请码"></textarea></div>
         <div id="members" class="top"></div>
         <div class="row top"><button id="leave">离开房间</button></div>
@@ -99,10 +99,10 @@ summary { cursor: pointer; }
       <div class="box">
         <p class="dim">共享后，房间里的电脑可以请这里的模型回答。它们读不到你的文件，打开时会先实测一次。</p>
         <div class="row"><label class="inline"><input type="checkbox" id="own"><span>房间里全是我自己的电脑</span></label></div>
-        <p class="dim">Claude、Codex 等账号只能本人用，勾选后才能共享。和别人协作时，请共享本地模型或 API，或者各用各的账号。</p>
+        <p class="dim">Claude、Codex 等账号只能本人用，勾选后才能共享。</p>
         <div id="agents"></div>
         <details class="top"><summary>登记工位（把任务派到这台电脑上做）</summary>
-          <p class="dim">我的模型会在单独的目录里改代码，跑我填的检查命令，再推送到共用的 git 远端。这相当于让对方在你的电脑上运行代码，只对完全信任的伙伴开放。</p>
+          <p class="dim">我的模型会在单独的目录里改代码，跑我填的检查命令，再推送到共用的 git 远端。登记后，你的其他电脑可以派任务到这里运行代码。</p>
           <label for="wsRepo">仓库的完整路径</label><input id="wsRepo" autocomplete="off">
           <label for="wsName">工位名（小写字母、数字、横线）</label><input id="wsName" maxlength="20" autocomplete="off">
           <label for="wsCoder">用哪个模型写代码</label><select id="wsCoder"></select>
@@ -111,15 +111,15 @@ summary { cursor: pointer; }
           <label for="wsRemote">共用的 git 远端名</label><input id="wsRemote" value="origin" autocomplete="off">
           <div class="row top"><button id="wsAdd">登记</button></div>
         </details>
-        <div class="row top"><label class="inline" for="limit">这次最多帮别人跑</label><input id="limit" class="short" inputmode="numeric"><span>次</span><span class="dim" id="used"></span></div>
-        <div class="row"><label class="inline"><input type="checkbox" id="shareProgress">让房间里的人看到我的任务标题和进度</label></div>
+        <div class="row top"><label class="inline" for="limit">这次最多帮其他电脑跑</label><input id="limit" class="short" inputmode="numeric"><span>次</span><span class="dim" id="used"></span></div>
+        <div class="row"><label class="inline"><input type="checkbox" id="shareProgress">让其他电脑看到这台的任务标题和进度</label></div>
       </div>
     </section>
     <section>
       <h2>无人值守</h2>
       <div class="box"><p class="dim">打开的步骤不再问你。自动同意只在当前房间有效，离开后自动关掉。</p><div id="options"></div></div>
     </section>
-    <section id="history" hidden><h2>帮别人跑过的</h2><div class="box" id="historyList"></div></section>
+    <section id="history" hidden><h2>帮其他电脑跑过的</h2><div class="box" id="historyList"></div></section>
   </div>
   <div class="col">
     <section>
@@ -132,8 +132,8 @@ summary { cursor: pointer; }
         <div id="allFields" hidden>
           <label for="checks">检查命令，一行一条，例如 npm test。它们决定代码算不算做好</label><textarea id="checks" class="low"></textarea>
           <label for="setup">准备命令，一行一条，例如 npm ci，可不填</label><textarea id="setup" class="low"></textarea>
-          <div class="row top"><label class="inline"><input type="checkbox" id="team">把任务分给房间里能写代码的人</label></div>
-          <div id="remoteRow" hidden><label for="remote">共用的 git 远端名，用于派给别人的工位；不填则对方只回传文件</label><input id="remote" autocomplete="off" placeholder="origin"></div>
+          <div class="row top"><label class="inline"><input type="checkbox" id="team">把任务分给房间里能写代码的电脑</label></div>
+          <div id="remoteRow" hidden><label for="remote">共用的 git 远端名，用于派给其他电脑的工位；不填则只回传文件</label><input id="remote" autocomplete="off" placeholder="origin"></div>
         </div>
         <details class="top" id="rolesBox"><summary>谁来做什么（可以换）</summary>
           <p class="dim">默认是 setup 按这台电脑能用的模型分好的，这里只改这一次。想一直用新的分工，改 .env 里 ROLE_ 开头的几行，或重新运行 setup。挑错和验收可以选几个，各看各的，再合并结果。</p>
@@ -143,7 +143,7 @@ summary { cursor: pointer; }
       </div>
     </section>
     <section><h2>我的任务</h2><div class="box" id="tasks"></div></section>
-    <section id="others" hidden><h2>其他人的任务</h2><div class="box" id="otherTasks"></div></section>
+    <section id="others" hidden><h2>其他电脑的任务</h2><div class="box" id="otherTasks"></div></section>
   </div>
 </main>
 <dialog id="dialog"><div class="row"><h2 class="grow" id="dialogTitle"></h2><button id="dialogClose">关闭</button></div><div id="dialogBody"></div></dialog>
@@ -155,7 +155,7 @@ const KIND = {ask: "回答", code: "改代码", image: "生成图片", audio: "�
 const CAN = {ask: "回答", code: "改代码", image: "图片", audio: "音频", task: "工位"};
 const ROLE = {architect: "架构", implementer: "实现", skeptic: "挑错", tester: "测试", judge: "裁决", host: "主持", scout: "选文件", coder: "写代码", reviewer: "验收", splitter: "拆任务"};
 const STATUS = {running: "进行中", done: "完成", attention: "需要你处理", failed: "已停止"};
-const JOB = {running: "正在跑", done: "完成", failed: "失败", refused: "已拒绝", cancelled: "对方取消了"};
+const JOB = {running: "正在跑", done: "完成", failed: "失败", refused: "已拒绝", cancelled: "那边取消了"};
 let last = "", lost = false;
 
 // 其他人发来的文字只当文本显示，绝不当网页内容
@@ -203,7 +203,7 @@ function taskView(task, mine) {
 const opened = new Map();
 const ACTION = {
   plan: t => el("button", {className: "main", textContent: "看清单并确认", on: () => showPlan(t)}),
-  code: t => el("button", {className: "main", textContent: "看别人写的改动", on: () => showCode(t)}),
+  code: t => el("button", {className: "main", textContent: "看其他电脑写的改动", on: () => showCode(t)}),
   assets: t => el("button", {className: "main", textContent: "挑选素材", on: () => showAssets(t)}),
   continue: t => el("button", {textContent: "继续", on: e => act(e.target, "continue", {session: t.session})}),
 };
@@ -225,7 +225,7 @@ async function showPlan(task) {
 async function showCode(task) {
   try {
     const {items} = await call("diff", {session: task.session});
-    popup("别人写的改动", el("p", {className: "warn", textContent: "同意后，检查命令会在你的电脑上运行这些代码。"}),
+    popup("其他电脑写的改动", el("p", {className: "warn", textContent: "同意后，检查命令会在你的电脑上运行这些代码。"}),
       ...items.map(i => el("div", {}, el("strong", {textContent: i.task}), el("pre", {textContent: i.text}))),
       el("div", {className: "row top"}, el("button", {className: "main", textContent: "同意运行", on: async e => {
         if (await act(e.target, "approve-code", {session: task.session, approved: Object.fromEntries(items.map(i => [i.task, i.sha256]))})) $("dialog").close();
@@ -268,10 +268,10 @@ function render(s) {
     room.problem ? el("div", {className: "bad", textContent: room.problem}) : "",
     ...members.map(m => el("div", {className: "item"}, el("div", {className: "row"},
       el("span", {className: "grow"}, el("strong", {textContent: m.name}),
-        el("span", {className: "dim", textContent: [m.host ? " 房主" : "", m.id === me ? " 你" : ""].join("")})),
+        el("span", {className: "dim", textContent: [m.host ? " 房主" : "", m.id === me ? " 这台" : ""].join("")})),
       el("span", {className: m.online ? "good" : "dim", textContent: m.online ? `在线 · 共享 ${m.agents.length} 项` : "离线"}),
       room.host && m.id !== me ? el("button", {textContent: "移出", on: e => confirm(`把 ${m.name} 移出房间？`) && act(e.target, "kick", {member: m.id})}) : ""),
-      ...m.agents.map(a => el("div", {className: "dim", title: a.note, textContent: `${a.alias}（${a.kinds.map(k => CAN[k]).join("、")}）：${a.busy ? "忙" : "空闲"}，帮人跑过 ${a.done} 次`})))));
+      ...m.agents.map(a => el("div", {className: "dim", title: a.note, textContent: `${a.alias}（${a.kinds.map(k => CAN[k]).join("、")}）：${a.busy ? "忙" : "空闲"}，帮其他电脑跑过 ${a.done} 次`})))));
   if (!room.active && room.problem) $("notice").textContent = room.problem;
 
   const waiting = s.incoming.filter(j => j.state === "waiting" && !j.decided);
@@ -284,7 +284,7 @@ function render(s) {
       el("div", {className: "dim", textContent: `${j.title}　材料 ${j.size} 字`}),
       el("div", {className: "row top"},
         el("button", {className: "main", textContent: "同意", on: e => act(e.target, "decide", {job: j.id, choice: "once"})}),
-        s.agents.some(a => a.alias === j.agent && a.account) && !s.settings.own_devices ? "" : el("button", {textContent: "这类都同意", title: "只对这个人、这类请求，只在这次房间里有效", on: e => act(e.target, "decide", {job: j.id, choice: "always"})}),
+        s.agents.some(a => a.alias === j.agent && a.account) && !s.settings.own_devices ? "" : el("button", {textContent: "这类都同意", title: "只对这台电脑、这类请求，只在这次房间里有效", on: e => act(e.target, "decide", {job: j.id, choice: "always"})}),
         el("button", {textContent: "拒绝", on: e => act(e.target, "decide", {job: j.id, choice: "refuse"})}),
         el("button", {textContent: "看内容", on: async () => { box.textContent = (await call("material", {job: j.id})).text; box.hidden = !box.hidden; }})), box);
   }));
@@ -299,11 +299,11 @@ function render(s) {
   $("agents").replaceChildren(...(s.agents.length ? s.agents.map(a => {
     const box = el("input", {type: "checkbox", checked: a.state !== "off", disabled: a.state === "testing" || (a.account && !a.workspace && !s.settings.own_devices)});
     box.addEventListener("change", () => {
-      if (box.checked && a.notes && !confirm(`对方能让 ${a.alias} 复述你的全局说明文件：\n${a.notes}\n\n只要房间里都是信任的人或项目伙伴，就可以继续。`)) { box.checked = false; return; }
+      if (box.checked && a.notes && !confirm(`房间里的电脑能让 ${a.alias} 复述你的全局说明文件：\n${a.notes}\n\n只要房间里全是你自己的电脑，就可以继续。`)) { box.checked = false; return; }
       act(box, "share", {alias: a.alias, on: box.checked});
     });
     return el("div", {className: "item"}, el("label", {className: "inline"}, box, el("span", {className: "grow", textContent: a.alias}, el("span", {className: "dim", textContent: `　${a.note || a.kinds.map(k => CAN[k]).join("、")}`})),
-      el("span", {className: "dim", textContent: {testing: "正在实测", on: a.busy ? "正在帮别人跑" : "已共享", off: ""}[a.state]})),
+      el("span", {className: "dim", textContent: {testing: "正在实测", on: a.busy ? "正在帮其他电脑跑" : "已共享", off: ""}[a.state]})),
       a.error ? el("div", {className: "bad", textContent: a.error}) : "",
       a.kinds.includes("task") && a.state === "off" ? el("button", {textContent: "删除工位", on: e => confirm(`删除工位 ${a.alias}？不会动仓库。`) && act(e.target, "workspace-remove", {name: a.alias})}) : "");
   }) : [el("div", {textContent: "没有可以共享的模型，请先运行 setup。"})]), s.config_problem ? el("div", {className: "bad", textContent: s.config_problem}) : "");
@@ -377,9 +377,9 @@ async function refresh() {
   } catch { lost = true; $("notice").textContent = "界面程序已经关闭，请重新运行 gui。"; }
 }
 const WARN = {
-  remote_code: "房间里都是信任的人或项目伙伴时才打开。",
+  remote_code: "房间里全是你自己的电脑时才打开。",
   accept_code: "", accept_ask: "", accept_asset: "",
-  accept_task: "这相当于让房间里的人随时在你的电脑上运行代码。",
+  accept_task: "打开后，房间里的电脑随时可以在这台上运行代码。",
   export_assets: "不会覆盖已有文件。",
   rejoin: "房间钥匙会保存在这台电脑上，邀请码在重开后继续有效。",
 };
@@ -394,7 +394,7 @@ $("copy").addEventListener("click", async e => {
   catch { $("inviteText").hidden = false; $("inviteText").value = data.code; $("inviteText").select(); }
 });
 $("own").addEventListener("change", e => {
-  if (e.target.checked && !confirm("确认房间里每台电脑都是你本人在用？\n\n把个人账号给别人用，会违反 Claude、ChatGPT 等服务的条款，账号可能被停用。")) { e.target.checked = false; return; }
+  if (e.target.checked && !confirm("确认房间里每台电脑都是你本人在用？\n\n个人账号只能本人用，否则会违反 Claude、ChatGPT 等服务的条款，账号可能被停用。")) { e.target.checked = false; return; }
   act(e.target, "settings", {name: "own_devices", on: e.target.checked});
 });
 $("limit").addEventListener("change", () => act(null, "limit", {limit: $("limit").value}));

@@ -63,7 +63,7 @@ class ModelSpec:
     cli_extra: tuple[str, ...] = field(default_factory=tuple)
     cli_stdin_arg: str = ""          # stdin 模式下放在末尾的占位参数，例如 codex 的 -
     cli_env: tuple[tuple[str, str], ...] = ()        # 只读调用附加的环境变量
-    # 隔离调用：没有任何工具，读不到本机文件。替联机的朋友执行时只用这个。
+    # 隔离调用：没有任何工具，读不到本机文件。替其他电脑执行时只用这个。
     cli_isolated_command: tuple[str, ...] = ()
     # 联机成员共享的模型：(成员编号, 对方那边的别名)
     remote: tuple[str, str] = ()
@@ -110,7 +110,7 @@ class ModelSpec:
 
     def describe(self) -> str:
         if self.is_remote:
-            return "联机成员共享"
+            return "其他电脑共享"
         if self.is_cli:
             # 经 node 启动的显示脚本路径，否则看不出是哪个工具
             named = [p for p in self.cli_command[:2] if Path(p).stem.lower() != "node"]

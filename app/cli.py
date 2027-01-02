@@ -123,7 +123,7 @@ def _use_roles(models: dict, defaults: dict[str, str], overrides: list[str]) -> 
     remote = sorted(alias for alias in _aliases(defaults) if split_alias(alias))
     if remote:
         console.print(
-            f"需求和相关代码会发给 {'、'.join(remote)}，经房主转发，由对方的模型服务商处理。",
+            f"需求和相关代码会发给 {'、'.join(remote)}，经房主转发，由那边的模型服务商处理。",
             style="yellow", markup=False,
         )
     return defaults
@@ -186,7 +186,7 @@ def discuss(
         help="方案第2~4节取哪些发言：latest=每个角色只取最终立场；all=所有轮次",
     ),
     role: list[str] = typer.Option(
-        [], "--role", help="这一次换用别的模型，例如 skeptic=李四/codex，可重复"
+        [], "--role", help="这一次换用别的模型，例如 skeptic=笔记本/codex，可重复"
     ),
 ) -> None:
     """针对一个功能改动，组织多个模型讨论并产出落地方案。"""
@@ -258,13 +258,13 @@ def split(
     ),
     no_check: bool = typer.Option(False, "--no-check", help="确实没有可用的检查命令"),
     team: str = typer.Option(
-        "", "--team", help="可以分派任务的联机成员，逗号分隔，如 李四/codex；auto = 所有在线的"
+        "", "--team", help="可以分派任务的其他电脑，逗号分隔，如 笔记本/codex；auto = 所有在线的"
     ),
     remote: str = typer.Option(
         "", "--remote", help="集群模式共用的 git 远端名，如 origin；会往上推送 aidiscuss/ 分支"
     ),
     role: list[str] = typer.Option(
-        [], "--role", help="这一次换用别的模型，例如 skeptic=李四/codex，可重复"
+        [], "--role", help="这一次换用别的模型，例如 skeptic=笔记本/codex，可重复"
     ),
 ) -> None:
     """把讨论出的方案拆成任务清单，供你确认。"""
@@ -352,7 +352,7 @@ def execute(
         False, "--allow-same-family", help="允许写代码和验收用同一厂家的模型"
     ),
     role: list[str] = typer.Option(
-        [], "--role", help="这一次换用别的模型，例如 skeptic=李四/codex，可重复"
+        [], "--role", help="这一次换用别的模型，例如 skeptic=笔记本/codex，可重复"
     ),
 ) -> None:
     """按确认过的清单实现、检查、验收。只改独立分支，可重复运行以续跑。"""
@@ -376,7 +376,7 @@ def _team(names: str) -> dict:
     able = {n: a for n, a in online.items() if {"code", "task"} & set(a["kinds"])}
     if names.strip() == "auto":
         if not able:
-            console.print("[yellow]现在没有能写代码的成员在线，全部由本机完成。[/yellow]")
+            console.print("[yellow]现在没有能写代码的电脑在线，全部由本机完成。[/yellow]")
         return able
     wanted = [n.strip() for n in names.split(",") if n.strip()]
     missing = [n for n in wanted if n not in able]
@@ -420,7 +420,7 @@ def _execute(models: dict, session: Path, role: list[str], allow_same_family: bo
             client = connect()
             team = list_team(client)
         except RoomError as exc:
-            console.print(f"{exc}。分给联机成员的任务先放着。", style="yellow", markup=False)
+            console.print(f"{exc}。分给其他电脑的任务先放着。", style="yellow", markup=False)
     usage = Usage()
     status = _run_step(
         execute_session(
@@ -467,11 +467,11 @@ def run_everything(
     no_check: bool = typer.Option(False, "--no-check", help="确实没有可用的检查命令"),
     rounds: int = typer.Option(2, "--rounds", min=1, max=6, help="最大讨论轮次"),
     out: Optional[Path] = typer.Option(None, "--out", help="输出目录（默认 sessions/）"),
-    team: str = typer.Option("", "--team", help="可以分派任务的联机成员；auto = 所有在线的"),
+    team: str = typer.Option("", "--team", help="可以分派任务的其他电脑；auto = 所有在线的"),
     remote: str = typer.Option("", "--remote", help="集群模式共用的 git 远端名"),
     allow_same_family: bool = typer.Option(False, "--allow-same-family"),
     role: list[str] = typer.Option(
-        [], "--role", help="这一次换用别的模型，例如 skeptic=李四/codex，可重复"
+        [], "--role", help="这一次换用别的模型，例如 skeptic=笔记本/codex，可重复"
     ),
 ) -> None:
     """从讨论一直做到完成。没有打开自动确认时，拆完任务会停下等你确认。"""
@@ -610,7 +610,7 @@ def assets_approve(session: Path = typer.Option(..., "--session", "-s")) -> None
 @assets_app.command("make")
 def assets_make(
     session: Path = typer.Option(..., "--session", "-s"),
-    use: str = typer.Option("", "--use", help="优先用哪个生成器，如 codex-image、李四/sdxl"),
+    use: str = typer.Option("", "--use", help="优先用哪个生成器，如 codex-image、笔记本/sdxl"),
     only: str = typer.Option("", "--only", help="只重做这一条"),
     note: str = typer.Option("", "--note", help="重做时的修改意见"),
 ) -> None:

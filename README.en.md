@@ -144,11 +144,11 @@ Planned:
 & $aid gui
 ```
 
-Opens a page in your browser that only this computer can reach. Use it to start work, follow progress, approve lists, read changes written by others, pick assets, and connect with other computers. Work started from the command line shows up there too. The interface is in Chinese.
+Opens a page in your browser that only this computer can reach. Use it to start work, follow progress, approve lists, read changes written by your other computers, pick assets, and connect with other computers. Work started from the command line shows up there too. The interface is in Chinese.
 
 ## Working across computers
 
-This is mainly for making **your own computers** work together. You can also connect with project partners you trust. They and the host can see the requirements and code you send.
+This makes **your own computers** work together. Requirements and code go to the computer that takes the job, passing through the one that hosts the room.
 
 1. One computer hosts (**自己开房间**). Paste its invite code on the others and join (**加入**).
 2. Tick what to share under **共享我的模型**. Nothing is shared by default.
@@ -156,48 +156,44 @@ This is mainly for making **your own computers** work together. You can also con
 
 ### Accounts are for their owner only
 
-The terms of Claude, ChatGPT (Codex), DeepSeek and similar services do not allow making a personal account available to someone else, and running a friend's requests on your account counts. So:
+The terms of Claude, ChatGPT (Codex), DeepSeek and similar services do not allow making a personal account available to anyone else, so only put your own computers in a room.
 
-| Who is in the room | What you can share |
-| --- | --- |
-| Only your own computers | Everything. First tick **房间里全是我自己的电脑** ("every computer in this room is mine"); you confirm again in each new room |
-| Other people | Local models; your own API, if the provider's terms allow it |
-| Other people, each using their own account | Use the cluster below: everyone signs in to their own account, works on their own computer, and accepts each task by hand |
+Models that use an account cannot be shared by default. Tick **房间里全是我自己的电脑** ("every computer in this room is mine") to allow it; you confirm again in each new room. The program cannot verify who is on the other end, so it relies on your confirmation.
 
-For your own use too: do not use several accounts to get around usage limits, do not keep several computers running flat out for long periods, and check that the provider supports your region. Terms change, so check the official sites; this is our reading, not legal advice.
+Also: do not use several accounts to get around usage limits, do not keep several computers running flat out for long periods, and check that the provider supports your region. Terms change, so check the official sites; this is our reading, not legal advice.
 
-**Connecting**: only the host has to be reachable, on TCP port 8765 by default, however many people join.
+**Connecting**: only the host has to be reachable, on TCP port 8765 by default, however many computers join.
 
 | Situation | What to do |
 | --- | --- |
 | Same LAN | Use the invite code as is; allow it if Windows Firewall asks the first time |
-| Different networks | The host forwards that TCP port on their router and enters their public IP before hosting, or everyone uses a virtual LAN such as Tailscale |
+| Different networks | The host forwards that TCP port on their router and enters their public IP before hosting, or all your computers use a virtual LAN such as Tailscale |
 
 ### Three ways to work together
 
 | | Basic: join the discussion | Middle: help write code | Advanced: cluster |
 | --- | --- | --- | --- |
-| What the other side does | proposes, challenges, reviews | sends back edited files | codes, runs checks and pushes a branch on their own computer |
-| What they prepare | a shared model | a shared model | a registered **workspace (工位)**: local repo, coding model, check commands, common git remote |
-| What they can reach | only the text you send | only the files in the task | the whole repository |
-| How to use it | pick under **谁来参加**, or `--role skeptic=Alex/codex` | `--team auto` or `--team Alex/codex` | same, plus `--remote origin` |
+| What the other computer does | proposes, challenges, reviews | sends back edited files | codes, runs checks and pushes a branch on that computer |
+| What it needs | a shared model | a shared model | a registered **workspace (工位)**: local repo, coding model, check commands, common git remote |
+| What it can reach | only the text you send | only the files in the task | the whole repository |
+| How to use it | pick under **谁来参加**, or `--role skeptic=laptop/codex` | `--team auto` or `--team laptop/codex` | same, plus `--remote origin` |
 
-For the last two, the split step is told what each online member can do and proposes who does each task; the assignment is written in the list you approve. Tasks that do not depend on each other and touch different files run at the same time.
+For the last two, the split step is told what each online computer can do and proposes who does each task; the assignment is written in the list you approve. Tasks that do not depend on each other and touch different files run at the same time.
 
 Whoever writes the code, changes land in the initiator's isolated directory and go through the same steps: scope check -> you read the change -> check commands -> review by another vendor -> commit to a separate branch. Nothing is merged into your branch.
 
-- **You read other people's code before it runs**, because the check commands execute it on your computer.
-- **Registering a workspace amounts to letting others run code on your computer**: your model edits the repo according to their task, then your check commands run. Only do this for people you fully trust.
+- **You read code from your other computers before it runs**, because the check commands execute it on this one.
+- **Once a workspace is registered, computers in the room can run code on this one**: its model edits the repo according to the task, then your check commands run.
 - **A workspace that codes with an account never accepts work automatically** unless you confirmed that every computer is yours; you approve each task.
 - The cluster pushes branches starting with `aidiscuss/` to the common remote. Anyone who can read the remote sees them, and they may trigger its CI.
-- Room members cannot change `.git*`, hook directories or CI configuration.
+- Changes sent back from other computers cannot touch `.git*`, hook directories or CI configuration.
 
 ### What sharing exposes
 
 - Text models: no file access, commands or internet. Every time you turn sharing on, this is tested with a file containing a code word, and sharing is refused if the model can read it. These abilities cannot be turned off in `agy`, so it cannot be shared.
-- Generators: others supply only the description, size and duration. You define the command or workflow.
-- By default at most 20 runs per room are done for others. Rework in a workspace is not counted again.
-- Codex and Claude include your global instruction file (such as `~/.codex/AGENTS.md`), and others can have the model repeat it; this cannot be turned off. You are warned before sharing if you have one.
+- Generators: other computers supply only the description, size and duration. You define the command or workflow.
+- By default at most 20 runs per room are done for other computers. Rework in a workspace is not counted again.
+- Codex and Claude include your global instruction file (such as `~/.codex/AGENTS.md`), and computers in the room can have the model repeat it; this cannot be turned off. You are warned before sharing if you have one.
 - If the requester cancels or drops out, the running model is stopped.
 
 Common secret formats are blocked before sending, but that does not replace checking yourself. Connections use TLS, and the certificate fingerprint is part of the invite code.
@@ -209,10 +205,10 @@ Each step can be set to stop asking you. **Everything is off by default.** Tick 
 | Setting | When on |
 | --- | --- |
 | `approve` | task and asset lists are approved automatically |
-| `remote_code` | code written by others is run automatically |
-| `fallback_local` | your own model takes over when a member drops out or fails |
+| `remote_code` | code written by other computers is run automatically |
+| `fallback_local` | this computer's model takes over when another one drops out or fails |
 | `export_assets` | the first asset that passes is picked and copied into the project, never overwriting files |
-| `accept_ask` / `accept_code` / `accept_asset` / `accept_task` | requests from others to ask / edit code / generate assets / use your workspace are accepted automatically |
+| `accept_ask` / `accept_code` / `accept_asset` / `accept_task` | requests from other computers to ask / edit code / generate assets / use the workspace are accepted automatically |
 | `rejoin` | returns to the room and restores sharing after a drop or restart; the invite code stays the same |
 
 The four `accept_` settings apply to the current room only and turn off when you leave or change rooms. For models and workspaces that use an account, they only take effect after you confirm that every computer in the room is yours. Keep the GUI open and the computer awake. Lending stops when the run limit is reached, so raise it first for long sessions.
@@ -246,7 +242,7 @@ When Codex works on your machine, its image generation is available without extr
 ```powershell
 & $aid assets plan    --repo . -r "8 inventory icons, ink wash style"   # or --session <discussion session>
 & $aid assets approve --session <session directory>
-& $aid assets make    --session <session directory>     # --use Alex/sdxl picks a generator; --only ID --note "brighter" redoes one
+& $aid assets make    --session <session directory>     # --use laptop/sdxl picks a generator; --only ID --note "brighter" redoes one
 & $aid assets export  --session <session directory>     # pick in the GUI first, or with assets pick
 ```
 
@@ -277,7 +273,7 @@ The program checks size, transparency, blank images, audio duration and clipping
 | `--rounds` | 3 | max discussion rounds (1-6) |
 | `--out` | `sessions/` | output directory |
 | `--no-scout` | off | skip LLM file selection, use keyword retrieval only |
-| `--role` | | use another model for this run, e.g. `skeptic=Alex/codex`, repeatable; also accepted by `execute` |
+| `--role` | | use another model for this run, e.g. `skeptic=laptop/codex`, repeatable; also accepted by `execute` |
 
 ## Workflow
 
@@ -488,9 +484,9 @@ app/
   gitops.py        isolated worktree and change-scope checks
   progress.py      progress records for discussions and executions
   room.py          rooms: invite codes, encrypted connections, request relay
-  node.py          host, join, share models, run requests for others
+  node.py          host, join, share models, run requests for other computers
   remote.py        call other members' models from discussions and reviews
-  patch.py         checks on other people's changes before they are written
+  patch.py         checks on changes from other computers before they are written
   cluster.py       workspaces for cluster mode
   generators.py    image and audio generators
   assets.py        asset tasks

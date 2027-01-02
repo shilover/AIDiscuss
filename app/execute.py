@@ -190,7 +190,7 @@ def validate_plan(
         created.update(task.new_files)
         task.assignee = task.assignee.strip()
         if task.assignee and team is not None and task.assignee not in team:
-            problems.append(f"{label} 分给了不存在的成员: {task.assignee}")
+            problems.append(f"{label} 分给了不存在的电脑: {task.assignee}")
         if task.assignee:
             for path in task.files + task.new_files:
                 reason = patch.risky_path(path)
@@ -1252,7 +1252,7 @@ class Executor:
             if gitops.git(self.root, "diff", "--name-only", order["base"], self.state["head"],
                           "--", name).strip():
                 raise LLMError(f"{name} 在派出之后被别的任务改过")
-        return changes, report.summary + f"\n\n对方的检查输出：\n{report.checks[-800:]}"
+        return changes, report.summary + f"\n\n那台电脑的检查输出：\n{report.checks[-800:]}"
 
     def pushed_already(self, order: dict[str, Any], remote: str) -> TaskReport | None:
         """上次中断时对方可能已经推送了，直接用，不再让对方跑一遍。"""
@@ -1369,7 +1369,7 @@ class Executor:
             "done": "全部完成，可以由你检查后合并",
             "attention": "任务都完成了，但总验收提出了问题，合并前请先看",
             "blocked": "有任务返工后仍没通过，已停下，需要你处理",
-            "waiting": "有别人写的代码等你看过才能运行，见下面的说明",
+            "waiting": "有其他电脑写的代码等你看过才能运行，见下面的说明",
             "interrupted": "中途停止，重新运行 execute 可以继续",
         }
         names = {"pending": "未开始", "running": "未完成", "done": "通过", "blocked": "需要人处理",
@@ -1384,7 +1384,7 @@ class Executor:
                     f"- 隔离目录：`{state['worktree']}`",
                     f"- 分支：`{state['branch']}`，从 `{state['base'][:10]}` 开始",
                     f"- 写代码：{self.coder.alias}；验收：{'、'.join(r.alias for r in self.reviewers)}"
-                    + ("；部分任务由联机成员完成" if self.shared else "")
+                    + ("；部分任务由其他电脑完成" if self.shared else "")
                     + ("（同一厂家，验收参考价值有限）"
                        if {r.family for r in self.reviewers} == {self.coder.family} else ""),
                     f"- 本次运行的模型调用：{self.usage.summary()}",

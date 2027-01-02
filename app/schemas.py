@@ -91,7 +91,7 @@ class Task(BaseModel):
     depends_on: list[str] = Field(default_factory=list)
     acceptance: list[str] = Field(default_factory=list)
     counterexamples: list[str] = Field(default_factory=list)
-    assignee: str = ""  # 空 = 本机；"李四/codex" = 对方回传改好的文件；"李四/工位名" = 对方在自己电脑上做
+    assignee: str = ""  # 空 = 本机；"笔记本/codex" = 对方回传改好的文件；"笔记本/工位名" = 对方在自己电脑上做
 
 
 class SkippedCounterExample(BaseModel):

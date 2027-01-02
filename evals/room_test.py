@@ -416,7 +416,7 @@ def test_accounts_are_not_lent(base: Path) -> None:
     p = Party("乙", own=False)
     try:
         node = p["乙"]
-        raises(RoomError, lambda: node.set_shared("codex", True), "服务条款")
+        raises(RoomError, lambda: node.set_shared("codex", True), "自己的电脑")
         assert node.shared["codex"].state == "off"
         local = ModelSpec(alias="local", family="qwen", transport="api", base_url="http://127.0.0.1:1/v1", model="m")
         node.shared["local"] = node.shared["codex"].__class__(("ask",), "qwen", spec=local)
@@ -489,7 +489,7 @@ def test_kick_and_host_leaves(base: Path) -> None:
     with party("乙", "丙") as p:
         wait(lambda: len(p["甲"].members) == 3)
         target = next(m["id"] for m in p["甲"].members if m["name"] == "乙")
-        raises(RoomError, lambda: p["丙"].kick(target), "只有房主")
+        raises(RoomError, lambda: p["丙"].kick(target), "只有开房间的电脑")
         p["甲"].kick(target)
         wait(lambda: p["乙"].client is None and p["乙"].problem)
         raises(RoomError, lambda: p["乙"].join(p.code, "乙", "127.0.0.1"), "移出")
